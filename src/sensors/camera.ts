@@ -167,6 +167,7 @@ interface CameraEngine {
   preferMaxCaptureSize(): void;
   applyMaxCaptureSize(): Promise<{ applied: boolean; reason?: string }>;
   selectDevice(deviceId: string | null): Promise<CameraFacing>;
+  onDevicesChanged(listener: () => void): () => void;
   readonly selectedDeviceId: string | null;
   setFrameRate(requested: 'auto' | number): Promise<{ applied: boolean; reason?: string; reported: number }>;
   benchmarkFrameRates(
@@ -275,6 +276,11 @@ export class CameraController {
     } catch {
       return { available: false, devices: [] };
     }
+  }
+
+  /** Runs the listener when a camera is plugged in or pulled out. Returns the unsubscribe. */
+  onDevicesChanged(listener: () => void): () => void {
+    return engine().onDevicesChanged(listener);
   }
 
   get capabilityReport(): CapabilityReport {

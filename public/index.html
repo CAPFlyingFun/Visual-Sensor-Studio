@@ -153,6 +153,8 @@
     .zoom { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
     .zoom::-webkit-scrollbar { display: none; }
     .zoom button { min-width: 40px; height: 34px; font-size: 12px; border: 1px solid var(--line); background: #0c1721; border-radius: 10px; flex: 0 0 auto; }
+    .cameras button { padding: 0 12px; }
+    .cameras button[disabled] { opacity: .45; }
     .zoom button.active { border-color: var(--blue); box-shadow: inset 0 0 0 1px rgba(67, 141, 255, .3); color: #fff; }
     /* An effect is chosen for the look, not as a stronger reading — set
        apart from the ladder so it cannot read as its top rung. */
@@ -693,7 +695,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.111.0</span>
+      <span class="pill" id="v2Badge">v0.112.0</span>
     </span>
   </header>
 
@@ -859,6 +861,15 @@
              behind would have put a button at the top of the page and the
              panel it reveals near the bottom — a worse scroll than the one
              this move removes. -->
+        <!-- EVERY camera the browser reports, by name. The round switch button
+             only knows front and back, so an ultrawide or a plugged-in camera
+             was unreachable from it. Hidden until there is a real choice. -->
+        <section class="section" id="v2CamerasSection" hidden>
+          <div class="section-title"><h2>Cameras</h2><span class="hint" id="v2CameraCount"></span></div>
+          <div class="zoom cameras" id="v2CameraList" aria-label="Choose a camera"></div>
+          <p class="hint" id="v2CameraNote"></p>
+        </section>
+
         <section class="section">
           <div class="section-title"><h2>Filters &amp; Lenses</h2><span class="hint">Swipe &rarr; · one shader for preview and photo</span></div>
           <div class="filters" id="v2FilterStrip"></div>

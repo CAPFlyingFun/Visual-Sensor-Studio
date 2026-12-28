@@ -70,6 +70,7 @@
     "src/v2/capture/visually-lossless.ts",
     "src/v2/render/overlays.ts",
     "src/v2/camera/controls.ts",
+    "src/v2/camera/camera-list.ts",
     "src/v2/vision/exposure.ts",
     "src/v2/vision/alignment.ts",
     "src/v2/vision/steadiness.ts",

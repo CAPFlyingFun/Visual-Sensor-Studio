@@ -27,6 +27,9 @@ import {
   noControlsNote, offeredControls, verifyApply,
   type OfferedControl
 } from './camera/controls.js';
+import {
+  listCameras, newCameras, runningCameraId, type ListedCamera
+} from './camera/camera-list.js';
 import { registerServiceWorker } from './pwa.js';
 import { APP_VERSION } from './version.js';
 import {
@@ -677,6 +680,106 @@ async function switchCamera(): Promise<void> {
   } catch (error) {
     setText('v2Stage', describeCameraError(error, isStandalone()));
   }
+}
+
+/* --- The camera list: every camera the browser reports -------------------- */
+
+/** What the row was last built from, so it is rebuilt only when that changes. */
+let listedCameras: ListedCamera[] = [];
+
+/**
+ * Read the cameras again and bring the row up to date.
+ *
+ * Runs when the camera's state changes and when the browser says a device came
+ * or went — never on the frame loop. The buttons are replaced only when the
+ * LIST differs and are re-marked in place otherwise, the same rule the zoom
+ * presets follow, because a button swapped out under a finger never clicks.
+ */
+async function refreshCameraList(): Promise<void> {
+  const report = await camera.videoInputs();
+  const cameras = listCameras(report.devices);
+  // A browser can go back to withholding names once the stream is released.
+  // That is not the cameras leaving, so a list already read is kept.
+  if (cameras.length === 0 && report.devices.length > 0) {
+    markCameraList(report.devices);
+    return;
+  }
+
+  const signature = (list: ListedCamera[]): string =>
+    list.map((item) => `${item.id}:${item.name}`).join('|');
+  if (signature(cameras) !== signature(listedCameras)) {
+    const arrived = newCameras(listedCameras, cameras);
+    listedCameras = cameras;
+    byId('v2CameraList').replaceChildren(...cameras.map((item) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.cameraId = item.id;
+      button.textContent = item.name;
+      button.addEventListener('click', () => void chooseCamera(item));
+      return button;
+    }));
+    // One camera is not a choice, and the section would only take up room.
+    byId('v2CamerasSection').hidden = cameras.length < 2;
+    setText('v2CameraCount', `${cameras.length} found`);
+    if (arrived.length > 0) {
+      showToast(`New camera: ${arrived.map((item) => item.name).join(', ')}. Pick it under Cameras.`);
+    }
+  }
+  markCameraList(report.devices);
+}
+
+/** Highlight the camera that is really running, and hold the row while busy. */
+function markCameraList(devices: Parameters<typeof runningCameraId>[0]): void {
+  const { camera: status, captureActive, recording } = readState();
+  const running = status?.state === 'live' ? runningCameraFrom(devices) : null;
+  // The same rule as the switch button: a change of camera would resize the
+  // stream a capture or a recording was promised.
+  const busy = captureActive || recording !== null || status?.state === 'requesting';
+  for (const button of byId('v2CameraList').querySelectorAll('button')) {
+    const active = button.dataset.cameraId === running;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    button.disabled = busy;
+  }
+}
+
+function runningCameraFrom(devices: Parameters<typeof runningCameraId>[0]): string | null {
+  return runningCameraId(
+    devices, camera.capabilityReport.settings.deviceId, camera.diagnostics.trackLabel
+  );
+}
+
+/**
+ * Open one particular camera, then READ BACK which one opened.
+ *
+ * The engine drops the pin when the chosen camera cannot be opened, so that a
+ * camera unplugged a moment ago never leaves the app with none at all. That
+ * makes "it started" a different claim from "your choice started", and only
+ * the track can tell them apart.
+ */
+async function chooseCamera(chosen: ListedCamera): Promise<void> {
+  const { camera: status, captureActive, recording } = readState();
+  if (captureActive || recording) return;
+  const marked = byId('v2CameraList').querySelector<HTMLElement>('button.active');
+  if (status?.state === 'live' && marked?.dataset.cameraId === chosen.id) return;
+  setText('v2CameraNote', `Opening ${chosen.name}…`);
+  try {
+    // Nothing is awaited before this call: the tap that got here is what lets
+    // the browser start a camera at all.
+    await camera.selectDevice(chosen.id);
+    startDeliveryMeter();
+    const { devices } = await camera.videoInputs();
+    const opened = runningCameraFrom(devices);
+    const openedName = listCameras(devices).find((item) => item.id === opened)?.name;
+    setText('v2CameraNote', opened === null || opened === chosen.id
+      ? ''
+      : `${chosen.name} did not open, so the browser started ${openedName ?? 'another camera'} instead.`);
+  } catch (error) {
+    const reason = describeCameraError(error, isStandalone());
+    setText('v2Stage', reason);
+    setText('v2CameraNote', `${chosen.name} did not open. ${reason} You can pick another camera here.`);
+  }
+  void refreshCameraList();
 }
 
 /**
@@ -3883,6 +3986,9 @@ function renderControls(): void {
   record.disabled = state !== 'live' || captureActive || (!rec && !videoCapable);
   record.classList.toggle('recording', rec);
   record.title = rec ? 'Stop recording' : 'Record';
+  // On the transition, not the frame: going live is when names first appear,
+  // and every state change can alter which camera is running.
+  void refreshCameraList();
   if (status && state === 'error') setText('v2Stage', status.reason || 'Camera error.');
   // Empty when healthy; a shader compile/link failure surfaces here instead
   // of leaving a black canvas with no explanation.
@@ -6690,6 +6796,8 @@ byId('v2ReverseRamp').addEventListener('click', () => {
     : 'Ramp back to normal.');
 });
 byId('v2SwitchCamera').addEventListener('click', () => void switchCamera());
+// A camera plugged in or pulled out while the app is open.
+camera.onDevicesChanged(() => void refreshCameraList());
 
 // The installed app's update path. Promoting this page to the root document
 // made it the thing people INSTALL, and an installed app that cannot notice a

@@ -1683,6 +1683,18 @@
       }
     },
 
+    /**
+     * Tell a listener when a camera is plugged in or pulled out. It carries no
+     * device: what is there now is videoInputs()'s answer to give.
+     */
+    onDevicesChanged(listener) {
+      const media = navigator.mediaDevices;
+      if (!media || typeof media.addEventListener !== 'function') return () => undefined;
+      const heard = () => listener();
+      media.addEventListener('devicechange', heard);
+      return () => media.removeEventListener('devicechange', heard);
+    },
+
     get frameRateInfo() {
       return {
         requested: requestedFrameRate,

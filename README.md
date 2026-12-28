@@ -672,6 +672,19 @@ interface exists so a future native provider could supply multiple streams
 without the processing modes changing, and this app does not pretend to have
 it in the meantime.
 
+The main app shows the same choice as a **Cameras** row under the viewfinder,
+one button per camera, because its round switch button can only ask for front
+or back. After a tap the app reads the track back and marks the camera that
+really opened; if the chosen one could not be opened it says which camera the
+browser started instead. Plugging a camera in or pulling it out refreshes the
+row.
+
+**A USB camera on an iPhone may not appear.** Apple says only iPads support
+external USB cameras, so one that works in its own iPhone app can still be
+absent here. Save a photo or video in that app and use Import instead. An iPad
+or a computer can list a plug-in camera, if the camera behaves as a standard
+USB camera.
+
 ## Manual camera controls
 
 Torch, white balance and focus distance appear only when the live track

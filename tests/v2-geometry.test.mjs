@@ -3279,3 +3279,54 @@ test('auto-levels expands a flat picture, and is refused by a palette (fake devi
         `and occupies the same band: ${rampAtFull.band} vs ${rampAtOff.band}`);
     });
   });
+
+test('every camera is a button, and the row marks the one that really opened (fake devices)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage({ viewport: { width: 430, height: 932 } });
+      await page.goto(`${base}/index.html`);
+      await page.waitForTimeout(400);
+      // This browser grants the camera up front, so names are known already —
+      // but nothing is running, and nothing may claim to be.
+      assert.equal(await page.locator('#v2CameraList .active').count(), 0, 'no camera is marked before one runs');
+
+      await page.click('#v2EnableCamera');
+      const row = () => page.evaluate(() => ({
+        track: window.VisualCamera.diagnostics.trackLabel,
+        active: [...document.querySelectorAll('#v2CameraList .active')].map((b) => b.textContent),
+        names: [...document.querySelectorAll('#v2CameraList button')].map((b) => b.textContent),
+        note: document.getElementById('v2CameraNote').textContent
+      }));
+      const settled = (name) => page.waitForFunction((wanted) => {
+        const active = document.querySelector('#v2CameraList .active');
+        return active?.textContent === wanted && !active.disabled
+          && window.VisualCamera.state === 'live';
+      }, name, { timeout: 15000 });
+
+      await settled('fake_device_0');
+      assert.deepEqual((await row()).names, ['fake_device_0', 'fake_device_1', 'fake_device_2']);
+
+      await page.click('#v2CameraList button:nth-child(3)');
+      await settled('fake_device_2');
+      const chosen = await row();
+      assert.equal(chosen.track, 'fake_device_2', 'the stream moved, not just the highlight');
+      assert.deepEqual(chosen.active, ['fake_device_2']);
+      assert.equal(chosen.note, '');
+
+      // A camera that cannot be opened: the engine falls back, and the row has
+      // to say so instead of highlighting what was tapped.
+      await page.evaluate(() => {
+        const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = (wanted) => (wanted.video?.deviceId
+          ? Promise.reject(new DOMException('gone', 'OverconstrainedError')) : real(wanted));
+      });
+      await page.click('#v2CameraList button:nth-child(2)');
+      await page.waitForFunction(() =>
+        /did not open/.test(document.getElementById('v2CameraNote').textContent),
+        null, { timeout: 15000 });
+      const refused = await row();
+      assert.match(refused.note, /^fake_device_1 did not open, so the browser started /);
+      assert.ok(!refused.active.includes('fake_device_1'), 'the refused camera is not marked as running');
+      await page.close();
+    }, ['--use-fake-device-for-media-stream=device-count=3']);
+  });
