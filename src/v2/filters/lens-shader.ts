@@ -785,6 +785,8 @@ ${grid ? `  // THE RULING, OVER EVERYTHING. Drawn in the ramp's brightest colour
       : stateful[0] === 'age' ? AGE_STATE
         : stateful[0] === 'novelty' ? NOVELTY_STATE : undefined,
     learnsBackground: stateful[0] === 'novelty',
+    // It runs Speed's own state pass, so it has to be fed the way Speed is.
+    asksChange: stateful[0] === 'speed',
     ramp: lensRampRgba(lens),
     rampKey: JSON.stringify(lens.stops),
     lens,

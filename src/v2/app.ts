@@ -387,8 +387,9 @@ function measureCensuses(
 
 /** Compare with and Steady, handed to the renderer as the active filter reads them. */
 function setComparison(): void {
-  const { activeFilter, compareWith, steady, detail } = readState();
+  const { activeFilter, compareWith, steady, detail, piling } = readState();
   renderer.setDetail(detail);
+  renderer.setPiling(piling);
   renderer.setComparison(
     backForFilter(compareWith, filterById(activeFilter)?.needsMiddle === true), steady);
 }
@@ -1619,6 +1620,15 @@ function buildMotionPanel(): void {
     const on = !readState().steady;
     updateState({ steady: on });
     remember(STEADY_PICTURE_STORE_KEY, on ? '1' : '0');
+    renderMotionPanel();
+  });
+  byId('v2GhostRemember').addEventListener('click', () => {
+    renderer.remember();
+    rememberedAt = performance.now();
+    renderMotionPanel();
+  });
+  byId('v2GhostPile').addEventListener('click', () => {
+    updateState({ piling: !readState().piling });
     renderMotionPanel();
   });
   byId('v2MotionDetail').addEventListener('click', () => {
@@ -3538,9 +3548,24 @@ function steadyNote(on: boolean): string {
     case 'still': return `The picture is already lined up${cost}.`;
     case 'lost': return 'Could not line the pictures up: moving too fast, a plain surface, '
       + `or something filling the picture${cost}. `
-      + (learning ? 'If it goes on, the room is learned again.' : 'Comparing them as they came.');
+      + (filterById(readState().activeFilter)?.remembers ? 'The memory is kept until it can be.'
+        : learning ? 'If it goes on, the room is learned again.' : 'Comparing them as they came.');
     default: return 'Waiting for an older frame.';
   }
+}
+
+let rememberedAt = 0;
+/** What Ghost has found, in words. */
+function ghostNote(): string {
+  if (performance.now() - rememberedAt < 1500) return 'Remembered. Anything that changes from here on will show.';
+  const reading = renderer.ghostReading;
+  if (!reading) return 'Point back at the scene you remembered, or tap Remember to use this one.';
+  const parts = [
+    reading.added > 0 ? `${reading.added} added` : '',
+    reading.missing > 0 ? `${reading.missing} missing` : ''
+  ].filter(Boolean);
+  if (reading.share > 0.6) return 'Almost everything is different. Tap Remember to use the scene as it is now.';
+  return parts.length > 0 ? `${parts.join(', ')}.` : 'Nothing has changed.';
 }
 
 /** What Keep Shape is following, in words. */
@@ -3565,7 +3590,11 @@ function renderMotionPanel(): void {
   byId('v2CompareRow').hidden = !compares;
   byId('v2CompareNote').hidden = !compares && !filter?.needsShapes;
   byId('v2CompareTitle').textContent = compares ? 'Compare with'
-    : filter?.needsShapes ? 'Following' : 'Learned background';
+    : filter?.remembers ? 'Since you remembered'
+      : filter?.needsShapes ? 'Following' : 'Learned background';
+  byId('v2GhostRow').hidden = !filter?.remembers;
+  byId('v2GhostPile').classList.toggle('active', readState().piling);
+  byId('v2GhostPile').setAttribute('aria-pressed', String(readState().piling));
   if (compareWith !== renderedCompareId) {
     renderedCompareId = compareWith;
     for (const button of byId('v2CompareRow').querySelectorAll<HTMLButtonElement>('[data-compare]')) {
@@ -3574,7 +3603,7 @@ function renderMotionPanel(): void {
   }
   const scale = activeFilter === 'speed' && geometry
     ? ` ${speedScaleNote(backForLevel(compareWith), geometry.analysis)}` : '';
-  setText('v2CompareNote', filter?.needsShapes ? shapesNote() : filter?.needsMiddle
+  setText('v2CompareNote', filter?.remembers ? ghostNote() : filter?.needsShapes ? shapesNote() : filter?.needsMiddle
     ? blipNote(compareWith, deliveredFps) : compareNote(compareWith, deliveredFps) + scale);
   byId('v2SteadyPicture').setAttribute('aria-pressed', String(steady));
   byId('v2MotionDetail').hidden = !filter?.detailFrom;

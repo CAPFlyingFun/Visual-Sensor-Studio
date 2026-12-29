@@ -2649,7 +2649,7 @@ test('Flow reports direction, and admits what direction it cannot see', () => {
   assert.match(body, /vec2 v = -gated \* slope \/ \(dot\(slope, slope\) \+ 0\.0016\);/);
   // SIGNED in time, unlike Speed's magnitude — the sign IS the direction.
   assert.match(body, /float dt = changed\(vUv\);/);
-  assert.match(flow.state, /return now - luma\(older\);/);
+  assert.match(flow.state, /return now - luma\(older\.rgb\);/);
   assert.ok(!/abs\(now - before\)/.test(body), 'an absolute difference has no direction in it');
   // The epsilon stops a flat region, where the division is meaningless, from
   // reporting an enormous velocity.

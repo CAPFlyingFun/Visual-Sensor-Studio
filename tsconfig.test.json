@@ -76,6 +76,7 @@
     "src/v2/vision/steadiness.ts",
     "src/v2/vision/picture-match.ts",
     "src/v2/vision/shapes.ts",
+    "src/v2/vision/ghosts.ts",
     "src/v2/render/motion-compare.ts",
     "src/v2/vision/night-stack.ts",
     "src/v2/vision/frame-histogram.ts",

@@ -216,6 +216,8 @@
     .thumb-motionemboss { background: linear-gradient(105deg, #7f858b 0 44%, #f2f5f7 46% 52%, #7f858b 54% 62%, #2c3136 64% 70%, #7f858b 72%); }
     .thumb-keepshape { background: radial-gradient(ellipse 26% 20% at 34% 62%, #8a1a8a 0 98%, transparent),
       radial-gradient(ellipse 16% 13% at 74% 34%, #ffb02a 0 98%, transparent), #161c22; }
+    .thumb-ghost { background: radial-gradient(ellipse 22% 30% at 30% 52%, rgba(235, 75, 65, .55) 0 98%, transparent),
+      radial-gradient(ellipse 22% 30% at 70% 48%, #55d98a 0 98%, transparent), #1b2127; }
     .thumb-blip { background: radial-gradient(circle at 20% 66%, #d9341a 0 7%, transparent 8%),
       radial-gradient(circle at 50% 48%, #ffbf1a 0 8%, transparent 9%),
       radial-gradient(circle at 80% 30%, #fff 0 9%, transparent 10%), #12181f; }
@@ -710,7 +712,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.116.0</span>
+      <span class="pill" id="v2Badge">v0.117.0</span>
     </span>
   </header>
 
@@ -902,6 +904,10 @@
               </span>
             </div>
             <div class="zoom guides" id="v2CompareRow" aria-label="Compare with"></div>
+            <div class="zoom guides" id="v2GhostRow" aria-label="Ghost" hidden>
+              <button type="button" id="v2GhostRemember">📌 Remember</button>
+              <button type="button" id="v2GhostPile" aria-pressed="false">➕ Keep adding</button>
+            </div>
             <p class="hint" id="v2CompareNote"></p>
             <p class="hint" id="v2SteadyPictureNote"></p>
           </div>

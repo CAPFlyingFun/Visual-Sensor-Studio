@@ -131,12 +131,27 @@ export function findGhosts(
   width: number, height: number
 ): Uint8Array {
   const ghosts = new Uint8Array(differs.length);
+  walkBorders(differs, quiet, now, room, width, height, (patch, acrossNow, acrossRoom) => {
+    if (acrossNow < acrossRoom * GHOST_SHARE) for (const i of patch) ghosts[i] = 1;
+  });
+  return ghosts;
+}
+
+/**
+ * Every patch of `differs` (of the cells `eligible` allows), and how much each
+ * of the two pictures changes across its border with what does not differ.
+ */
+export function walkBorders(
+  differs: Uint8Array, eligible: Uint8Array, now: Uint8Array, room: ArrayLike<number>,
+  width: number, height: number,
+  visit: (patch: readonly number[], acrossNow: number, acrossRoom: number) => void
+): void {
   const seen = new Uint8Array(differs.length);
   const patch: number[] = [];
   const steps: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const across = Math.ceil(width / TILE);
   for (let start = 0; start < differs.length; start++) {
-    if (seen[start] || !differs[start] || !quiet[start]) continue;
+    if (seen[start] || !differs[start] || !eligible[start]) continue;
     patch.length = 0;
     patch.push(start);
     seen[start] = 1;
@@ -156,7 +171,7 @@ export function findGhosts(
         if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
         const n = ny * width + nx;
         if (differs[n]) {
-          if (quiet[n] && !seen[n]) { seen[n] = 1; patch.push(n); }
+          if (eligible[n] && !seen[n]) { seen[n] = 1; patch.push(n); }
           continue;
         }
         // One cell further on each side, because the border runs through the
@@ -186,9 +201,8 @@ export function findGhosts(
       acrossNow += Math.hypot(sum[0], sum[1], sum[2]);
       acrossRoom += Math.hypot(sum[3], sum[4], sum[5]);
     }
-    if (acrossNow < acrossRoom * GHOST_SHARE) for (const i of patch) ghosts[i] = 1;
+    visit(patch, acrossNow, acrossRoom);
   }
-  return ghosts;
 }
 
 export class ShapeKeeper {

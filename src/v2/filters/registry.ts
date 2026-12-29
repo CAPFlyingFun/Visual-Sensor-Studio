@@ -47,6 +47,12 @@ export interface FilterDefinition {
   /** How far that is turned up for the light: a slow thing is a low number and still worth seeing. */
   detailGain?: number;
   /**
+   * Keeps the FIRST picture it is given and never learns another. Its state is
+   * that picture, and vision/ghosts.ts says what has been added to it and what
+   * is missing. Implies learnsBackground and needsShapes.
+   */
+  remembers?: boolean;
+  /**
    * Asks only how much the brightness changed, through CHANGED, so with Steady
    * on it is handed the older frame as a range rather than as a picture.
    */
@@ -553,8 +559,10 @@ const CHANGED = `const float SURE_OF_IT = 0.03;
 uniform float uLinedUp;
 float changed(vec2 uv) {
   float now = luma(texture2D(uFrame, uv).rgb);
-  vec3 older = texture2D(uPrevious, uv).rgb;
-  if (uLinedUp < 0.5) return now - luma(older);
+  vec4 older = texture2D(uPrevious, uv);
+  if (uLinedUp < 0.5) return now - luma(older.rgb);
+  // Not lined up, only cleared of echoes: the plain difference, or nothing.
+  if (uLinedUp > 1.5) return (now - older.b) * older.a;
   // The range says WHETHER, the difference says HOW MUCH. The excess alone would
   // read every speed low, by however busy the ground behind it happened to be.
   float beyond = abs(now - clamp(now, older.r, older.g));
@@ -853,29 +861,82 @@ uniform sampler2D uPrevious;
 uniform vec4 uMove;
 uniform float uAspect;
 uniform vec2 uTexel;
-const vec3 WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
+uniform float uTolerant;
+// ECHOES. See the note above echo().
+uniform float uHasEcho;
+uniform sampler2D uSince;
+uniform vec4 uSinceMove;
+uniform sampler2D uEarlier;
+uniform vec4 uEarlierMove;
+uniform vec4 uEarlierChannel;
+const vec4 WEIGHTS = vec4(0.2126, 0.7152, 0.0722, 0.0);
 const float SPARE = 0.25;
-void main() {
+
+vec2 follow(vec4 move) {
   vec2 c = vUv - 0.5;
-  vec2 src = vUv + uMove.zw + vec2(
-    uMove.x * c.x - uMove.y * c.y / uAspect,
-    uMove.y * c.x * uAspect + uMove.x * c.y);
-  float inside = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
+  return vUv + move.zw + vec2(move.x * c.x - move.y * c.y / uAspect,
+    move.y * c.x * uAspect + move.x * c.y);
+}
+
+float within(vec2 at) {
+  return step(0.0, at.x) * step(at.x, 1.0) * step(0.0, at.y) * step(at.y, 1.0);
+}
+
+/** The darkest and brightest beside a spot of an older frame, and a little to spare. */
+vec2 span(sampler2D frame, vec4 weights, vec2 src) {
   vec2 middle = (floor(src / uTexel) + 0.5) * uTexel;
   float low = 1.0;
   float high = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
-      float near = dot(texture2D(uPrevious, middle + vec2(float(x), float(y)) * uTexel).rgb, WEIGHTS);
+      float near = dot(texture2D(frame, middle + vec2(float(x), float(y)) * uTexel), weights);
       low = min(low, near);
       high = max(high, near);
     }
   }
   float spare = (high - low) * SPARE;
-  float now = dot(texture2D(uFrame, vUv).rgb, WEIGHTS);
-  float before = dot(texture2D(uPrevious, src).rgb, WEIGHTS);
-  gl_FragColor = vec4(mix(vec3(now), vec3(low - spare, high + spare, before), inside), inside);
+  return vec2(low - spare, high + spare);
+}
+
+/** 1 where a brightness could have been in that frame, with a hair for grain. */
+float could(float now, vec2 range) {
+  return step(range.x - 0.015, now) * step(now, range.y + 0.015);
+}
+
+/*
+ * NOBODY WALKED BY TWICE.
+ *
+ * Joshua, 2026-12-29: "at 16 back it showed like my foot past in view 2 times
+ * when it was once". Half a second after a foot has gone, the older frame still
+ * has it, so now and then differ again, over an empty floor.
+ *
+ * What gives it away is that the floor looks as it did BEFORE the foot came,
+ * twice as far back, and has looked that way since, halfway back. Both, because
+ * a hand waved to and fro is also where it was twice as far back, and it was
+ * somewhere else in between.
+ */
+float echo(float now) {
+  if (uHasEcho < 0.5) return 0.0;
+  vec2 since = follow(uSinceMove);
+  vec2 earlier = follow(uEarlierMove);
+  return within(since) * within(earlier)
+    * could(now, span(uSince, WEIGHTS, since))
+    * could(now, span(uEarlier, uEarlierChannel, earlier));
+}
+
+void main() {
+  vec2 src = follow(uMove);
+  float now = dot(texture2D(uFrame, vUv), WEIGHTS);
+  float before = dot(texture2D(uPrevious, src), WEIGHTS);
+  vec2 range = uTolerant > 0.5 ? span(uPrevious, WEIGHTS, src) : vec2(before);
+  float real = within(src) * (1.0 - echo(now));
+  gl_FragColor = vec4(mix(vec3(now), vec3(range, before), real), real);
 }`;
+
+/** One frame's brightness, for writing into a single channel of a shared texture. */
+export const BRIGHTNESS_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+void main() { gl_FragColor = vec4(dot(texture2D(uFrame, vUv).rgb, vec3(0.2126, 0.7152, 0.0722))); }`;
 
 export const AVERAGE_FRAGMENT = `precision mediump float;
 varying vec2 vUv;
@@ -1150,6 +1211,16 @@ void main() {
   gl_FragColor = vec4(value, value, value, 1.0);
 }`;
 
+/**
+ * DIFFERENCE, on the measuring grid. It was drawn at the screen's size, against
+ * an older frame kept much smaller, so every edge in a still room had a faint
+ * rim: a sharp picture less a soft one. Both are the same size here.
+ */
+export const DIFFERENCE_STATE = HEADER + CHANGED + `void main() {
+  float change = clamp(abs(changed(vUv)) * 4.0, 0.0, 1.0);
+  gl_FragColor = vec4(change, change, change, 1.0);
+}`;
+
 export const MOTION_STATE = HEADER + CHANGED + `float delta(vec2 uv) {
   return abs(luma(texture2D(uFrame, uv).rgb) - luma(texture2D(uPrevious, uv).rgb));
 }
@@ -1278,6 +1349,57 @@ void main() {
   gl_FragColor = vec4(next, departs * learned * seen.a);
 }`;
 
+/**
+ * GHOST'S MEMORY: one picture, kept exactly, and how the scene differs from it.
+ *
+ * Joshua, 2026-12-29: "maybe thinking of 'Ghost' where it like keeps adding so
+ * you can see added or missing".
+ *
+ * Never updated, unlike every other background here, because the point is to
+ * compare with THEN. So light has to be allowed for instead of learned: uBalance
+ * is how much brighter or redder the whole scene is now, measured each frame
+ * from the parts that have not changed.
+ *
+ * Nothing is stored as pure black, because black is how this memory says it has
+ * seen nothing yet, and a dark corner would then forget itself every frame.
+ */
+export const GHOST_STATE = HEADER + RANGE + `uniform vec3 uBalance;
+void main() {
+  vec4 seen = texture2D(uFrame, vUv);
+  vec3 now = seen.rgb;
+  vec3 memory = texture2D(uState, vUv).rgb;
+  float learned = step(0.004, luma(memory));
+  vec3 low, high;
+  range(uState, low, high);
+  // From what it was to what it would be in today's light, not only the latter:
+  // a white sky is already as white as a camera goes, and does not follow.
+  low = min(low, low * uBalance);
+  high = max(high, high * uBalance);
+  vec3 spare = (high - low) * 0.25 + 0.02;
+  vec3 away = max(now - high - spare, low - spare - now);
+  float departs = smoothstep(0.015, 0.075, max(away.r, max(away.g, away.b)));
+  vec3 kept = mix(mix(memory, max(now, vec3(0.012)), seen.a), memory, learned);
+  gl_FragColor = vec4(kept, departs * learned * seen.a);
+}`;
+
+/**
+ * KEEP ADDING: one more picture of a passing thing, left where it was.
+ *
+ * uStamp says which cells belong to the things being stamped this frame. The
+ * newest goes on top, as it would if they were cut out and laid down in turn.
+ */
+export const STAMP_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform sampler2D uState;
+uniform sampler2D uStamp;
+uniform sampler2D uPile;
+void main() {
+  vec4 cell = texture2D(uStamp, vUv);
+  float fine = smoothstep(0.35, 0.65, texture2D(uState, vUv).a) * smoothstep(0.4, 0.6, cell.a);
+  float here = max(fine, smoothstep(0.5, 0.65, cell.b));
+  gl_FragColor = mix(texture2D(uPile, vUv), vec4(texture2D(uFrame, vUv).rgb, 1.0), here);
+}`;
+
 export const AMPLIFY_STATE = HEADER + `const float FAST = 0.5;
 const float SLOW = 0.06;
 
@@ -1344,11 +1466,12 @@ export const FILTERS: readonly FilterDefinition[] = [
     // uPrevious is the renderer's history texture — bounded at analysis
     // resolution, stated in the UI. The 4x gain is a display choice
     // (tuning, not measurement): small real motion reads as visible warmth.
-    fragment: HEADER + `void main() {
-  float now = luma(texture2D(uFrame, vUv).rgb);
-  float before = luma(texture2D(uPrevious, vUv).rgb);
-  float change = clamp(abs(now - before) * 4.0, 0.0, 1.0);
-  gl_FragColor = vec4(present(texture2D(uRamp, vec2(change, 0.5)).rgb, vUv), 1.0);
+    state: DIFFERENCE_STATE,
+    asksChange: true,
+    detailFrom: 'r',
+    fragment: HEADER + DETAIL + `void main() {
+  float change = texture2D(uState, vUv).r;
+  gl_FragColor = vec4(present(withDetail(texture2D(uRamp, vec2(change, 0.5)).rgb, change), vUv), 1.0);
 }`
   },
   {
@@ -1518,6 +1641,49 @@ void main() {
   float lit = max(fine, whole) * (1.0 - cell.g) * known(vUv);
   vec3 tint = texture2D(uRamp, vec2(mix(0.34, 0.94, cell.r), 0.5)).rgb;
   gl_FragColor = vec4(present(mix(vec3(y * 0.32), tint * (0.55 + 0.6 * y), lit), vUv), 1.0);
+}`
+  },
+  {
+    id: 'ghost',
+    note: 'Remembers the scene as it is, then shows what has changed since. Green is something added. Red is something missing, seen through as it used to be. Tap Remember to start again from now.',
+    name: 'Ghost',
+    family: 'time',
+    temporal: false,
+    learnsBackground: true,
+    needsShapes: true,
+    remembers: true,
+    supportsPhoto: true,
+    supportsVideo: true,
+    state: GHOST_STATE,
+    /*
+     * WHAT IS MISSING CAN BE SHOWN, which is the best thing about remembering a
+     * picture rather than a measurement: the memory still has it. So a missing
+     * thing is not a red patch but the thing itself, faint, over the empty place.
+     */
+    fragment: HEADER + `uniform sampler2D uShapes;
+uniform sampler2D uPile;
+uniform float uPiled;
+void main() {
+  vec3 scene = texture2D(uFrame, vUv).rgb;
+  float y = luma(scene);
+  vec2 at = placed(vUv);
+  float there = known(vUv);
+  vec4 memory = texture2D(uState, at);
+  vec4 cell = texture2D(uShapes, at);
+  float fine = smoothstep(0.3, 0.6, memory.a) * smoothstep(0.4, 0.6, cell.a);
+  float lit = max(fine, smoothstep(0.5, 0.65, cell.b)) * there;
+
+  vec3 color = vec3(y) * 0.34;
+  if (uPiled > 0.5) {
+    vec4 pile = texture2D(uPile, at);
+    vec3 pale = mix(pile.rgb / max(pile.a, 0.01), vec3(0.35, 1.0, 0.6) * (0.2 + luma(pile.rgb)), 0.35);
+    color = mix(color, pale, pile.a * there * 0.6);
+  }
+  vec3 added = mix(scene, vec3(0.25, 1.0, 0.45) * (0.3 + y), 0.3);
+  vec3 missing = mix(vec3(y) * 0.34, vec3(1.0, 0.27, 0.24) * (0.22 + luma(memory.rgb) * 1.1), 0.82);
+  color = mix(color, added, lit * smoothstep(0.3, 0.7, cell.r));
+  color = mix(color, missing, lit * smoothstep(0.3, 0.7, cell.g));
+  gl_FragColor = vec4(present(color, vUv), 1.0);
 }`
   },
   {
@@ -2155,6 +2321,11 @@ export function readsOlderFrame(filter: FilterDefinition | null | undefined): bo
   if (!filter) return false;
   return [filter.fragment, filter.state ?? '']
     .some((source) => source.slice(SHADER_HEADER.length).includes('uPrevious'));
+}
+
+/** Whether what is DRAWN looks at the older picture, and not only its memory. */
+export function readsOlderPicture(filter: FilterDefinition): boolean {
+  return filter.fragment.slice(SHADER_HEADER.length).includes('uPrevious');
 }
 
 export function setCustomFilters(filters: readonly FilterDefinition[]): void {

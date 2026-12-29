@@ -183,6 +183,11 @@ export interface V2State {
    */
   detail: boolean;
   /**
+   * KEEP ADDING, for Ghost: whatever passes through is left where it was.
+   * Not remembered between visits, since what it collected is not either.
+   */
+  piling: boolean;
+  /**
    * GYRO ALIGNMENT: whether frame averaging is steadied by the phone's own
    * orientation. Its own switch rather than a level on the averaging ladder,
    * because it needs a motion permission and can therefore be REFUSED — a
@@ -275,6 +280,7 @@ const state: V2State = {
   compareWith: DEFAULT_COMPARE,
   steady: false,
   detail: false,
+  piling: false,
   align: false,
   motionStatus: 'off',
   autoShot: false,
