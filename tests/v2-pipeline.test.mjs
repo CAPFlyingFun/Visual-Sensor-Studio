@@ -596,7 +596,7 @@ test('FILTERS is the one list: unique ids, honest metadata, real shaders', () =>
   }
   assert.deepEqual(FILTERS.map((f) => f.id),
     ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip',
-     'keepshape', 'chrono', 'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
+     'keepshape', 'ghost', 'chrono', 'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
   // Milestone D's second stage: Speed and Trails carry their memory in a
   // state pass, at ANALYSIS resolution, and decline stills like Motion.
   for (const id of ['speed', 'trails']) {
@@ -604,7 +604,12 @@ test('FILTERS is the one list: unique ids, honest metadata, real shaders', () =>
     assert.ok(filter?.state && filter.temporal && filter.supportsPhoto && filter.supportsVideo,
       `${id} is a stateful, temporal filter that can still save and record`);
   }
-  assert.equal(filterById('difference')?.state, undefined, 'Motion needs no state — it compares two frames');
+  // Difference used to compare two frames in the display pass. Steady and Detail
+  // need the answer measured on the motion grid first, as Speed's is.
+  const difference = filterById('difference');
+  assert.ok(difference?.state && difference.asksChange && difference.detailFrom,
+    'Difference measures its change before it is drawn');
+  assert.ok(FILTERS.filter((f) => f.remembers).map((f) => f.id).join() === 'ghost', 'one filter keeps a scene on request');
   assert.equal(filterById('rgb')?.name, 'RGB');
   assert.equal(filterById('nope'), null);
 

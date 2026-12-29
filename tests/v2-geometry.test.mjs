@@ -255,8 +255,8 @@ test('Milestone B: the GPU pipeline renders truthfully (fake device)',
         stage: document.getElementById('v2Stage').textContent
       }));
       // Built-ins first, then the starter lens a fresh device seeds, then Custom +.
-      assert.deepEqual(boot.filters.slice(0, 21),
-        ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip', 'keepshape', 'chrono',
+      assert.deepEqual(boot.filters.slice(0, 22),
+        ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip', 'keepshape', 'ghost', 'chrono',
           'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify',
           'flow', 'background'],
         'the strip mirrors the FILTERS registry, in order');
@@ -3405,27 +3405,32 @@ test('Compare with reaches the frame it says, and fills up without a flash (rend
       const page = await browser.newPage();
       await page.goto(`${base}/index.html`);
       const result = await page.evaluate(`(async () => {${MOTION_LAB}
-        // The bar is in the picture in frame 5 and no other. Difference shows
-        // it then, and again exactly when frame 5 is the one compared against.
-        const seen = {};
-        for (const back of [1, 4, 8]) {
+        // The bar comes in frame 20 and stays. Difference shows it for as long
+        // as the frame compared against is one from before it came.
+        const seen = {}, once = {};
+        for (const back of [1, 4, 8, 16]) for (const stays of [true, false]) {
           renderer.forgetHistory();
           renderer.setComparison(back, false);
-          seen[back] = [];
-          for (let i = 0; i < 16; i++) {
-            paint(0, 0, i === 5 ? { x: 300, y: 400, w: 160, h: 160 } : null);
-            if (grab(frame('difference', 30), 320, 420, 120, 120) > 0.2) seen[back].push(i);
+          const lit = [];
+          for (let i = 0; i < 44; i++) {
+            paint(0, 0, i === 20 || (stays && i > 20) ? { x: 300, y: 400, w: 160, h: 160 } : null);
+            if (grab(frame('difference', 30), 320, 420, 120, 120) > 0.2) lit.push(i);
           }
+          if (stays) seen[back] = [lit[0], lit.at(-1), lit.length]; else once[back] = lit;
         }
         // Coming back after a gap: what was kept is dropped, not compared.
         renderer.setComparison(8, false);
         for (let i = 0; i < 10; i++) { paint(0, 0); frame('difference', 30); }
         renderer.forgetHistory();
         ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 768, 1024);
-        return { seen, afterGap: grab(frame('difference', 30), 40, 40, 680, 900) };
+        return { seen, once, afterGap: grab(frame('difference', 30), 40, 40, 680, 900) };
       })()`);
       assert.equal(result.unavailable, undefined);
-      assert.deepEqual(result.seen, { 1: [5, 6], 4: [5, 9], 8: [5, 13] });
+      assert.deepEqual(result.seen, { 1: [20, 20, 1], 4: [20, 23, 4], 8: [20, 27, 8], 16: [20, 35, 16] });
+      // Joshua, 2026-12-29: at 16 back his foot "past in view 2 times when it was
+      // once". It showed again when the frame compared against was the one with
+      // the foot in it. One frame back the two run into each other and are one.
+      assert.deepEqual(result.once, { 1: [20, 21], 4: [20], 8: [20], 16: [20] }, 'what passed once shows once');
       assert.ok(result.afterGap < 0.02, `a forgotten past reads as no change, got ${result.afterGap}`);
       await page.close();
     });
@@ -3779,6 +3784,67 @@ test('a leaf stands out from leaf litter in a moving hand, and Detail shows the 
     });
   });
 
+test('Ghost shows what was added and what is missing, in a drifting hand and other light (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        /** How much greener, and how much redder, than grey a box is, 0..255. */
+        const tint = (data, x, y, w, h) => {
+          let green = 0, red = 0, n = 0;
+          for (let py = Math.ceil(y / 4); py < (y + h) / 4; py++) for (let px = Math.ceil(x / 4); px < (x + w) / 4; px++) {
+            const i = (py * size.width + px) * 4; n++;
+            green += Math.max(0, data[i + 1] - data[i]); red += Math.max(0, data[i] - data[i + 1]);
+          }
+          return { green: green / n, red: red / n };
+        };
+        const thing = (x, y) => ({ x, y, w: 150, h: 150, colour: '#30e0e0' });
+        const hand = (i) => [14 * Math.sin(i / 7), 10 * Math.sin(i / 5 + 1)];
+        const dim = (by) => { if (by > 0) { ctx.fillStyle = 'rgba(0,0,0,' + by + ')'; ctx.fillRect(0, 0, 768, 1024); } };
+        let n = 0;
+        const play = (frames, where, dark = 0) => {
+          let data, hx, hy;
+          for (let k = 0; k < frames; k++, n++) {
+            [hx, hy] = hand(n); paint(hx, hy, where(k)); dim(dark); data = frame('ghost', 30, 1000 + n * 33.3);
+          }
+          return { was: tint(data, 480 - hx + 20, 640 - hy + 20, 110, 110), is: tint(data, 140 - hx + 20, 300 - hy + 20, 110, 110),
+            room: tint(data, 420, 80, 280, 400), reading: renderer.ghostReading };
+        };
+        renderer.setComparison(1, true); renderer.setPiling(false); renderer.startOver();
+        const out = {};
+        out.still = play(20, () => thing(480, 640));
+        out.moved = play(30, () => thing(140, 300));
+        out.dimmed = play(40, () => thing(140, 300), 0.18);
+        renderer.remember();
+        out.again = play(20, () => thing(140, 300));
+        // One walks across and out. With the switch on, some of it is left behind.
+        renderer.setPiling(true); renderer.remember();
+        play(8, () => null);
+        const walk = (k) => thing(-150 + k * 20, 300);
+        play(50, walk);
+        out.left = play(6, () => null);
+        renderer.setPiling(false);
+        out.cleared = play(4, () => null);
+        return out;
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      const { still, moved, dimmed, again, left, cleared } = result;
+      assert.deepEqual([still.reading.added, still.reading.missing], [0, 0], 'nothing changed, nothing shown');
+      for (const [name, r] of [['moved', moved], ['in dimmer light', dimmed]]) {
+        assert.deepEqual([r.reading.added, r.reading.missing], [1, 1], `${name}: one of each`);
+        assert.ok(r.is.green > 40, `${name}: green where it is, got ${r.is.green.toFixed(0)}`);
+        assert.ok(r.was.red > 40, `${name}: red where it was, got ${r.was.red.toFixed(0)}`);
+        assert.ok(r.room.green < 3 && r.room.red < 3, `${name}: and the room left grey, got ${JSON.stringify(r.room)}`);
+      }
+      assert.ok(Math.abs(dimmed.reading.balance[0] - 0.82) < 0.05, `the light was followed, got ${dimmed.reading.balance}`);
+      assert.deepEqual([again.reading.added, again.reading.missing], [0, 0], 'Remember starts from now');
+      assert.ok(left.is.green > 12, `Keep adding leaves it behind, got ${left.is.green.toFixed(0)}`);
+      assert.ok(cleared.is.green < 3, `and switching it off clears it, got ${cleared.is.green.toFixed(0)}`);
+      await page.close();
+    });
+  });
+
 test('Steady shows without Compare with where there is no older frame to choose (fake device)',
   { skip: runnable ? false : 'no browser available' }, async () => {
     await withBrowser(async (browser, base) => {
@@ -3803,7 +3869,15 @@ test('Steady shows without Compare with where there is no older frame to choose 
       assert.deepEqual(await controls('keepshape'), { compare: false, steady: true, failed: false });
       assert.match(await page.locator('#v2CompareNote').textContent(), /moving/);
       assert.equal(await page.locator('#v2MotionDetail').isVisible(), false, 'Keep Shape already shows its thing');
+      assert.equal(await page.locator('#v2GhostRow').isVisible(), false);
+      assert.deepEqual(await controls('ghost'), { compare: false, steady: true, failed: false });
+      assert.equal(await page.locator('#v2GhostRow').isVisible(), true, 'Ghost has its own two buttons');
+      await page.click('#v2GhostRemember');
+      assert.match(await page.locator('#v2CompareNote').textContent(), /Remembered/);
+      await page.click('#v2GhostPile');
+      assert.equal(await page.locator('#v2GhostPile').getAttribute('aria-pressed'), 'true');
       assert.deepEqual(await controls('trails'), { compare: true, steady: true, failed: false });
+      assert.equal(await page.locator('#v2GhostRow').isVisible(), false);
       await page.click('#v2MotionDetail');
       assert.equal(await page.locator('#v2MotionDetail').getAttribute('aria-pressed'), 'true');
       await page.waitForTimeout(500);

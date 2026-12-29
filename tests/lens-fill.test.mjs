@@ -542,3 +542,11 @@ test('clarity is an edit, not an aid — it reaches the file', () => {
   assert.ok(!/\bdeblur|\bsharper\b/i.test(note.slice(0, 1200)),
     'and it is never called sharper or deblurred');
 });
+
+test('a lens on image speed is handed what Speed is handed', () => {
+  // In 0.116.0 it was not: with Steady on, the pass that measures speed read
+  // the older PICTURE where it expected the range that picture could cover.
+  const speedy = compileLens(sanitiseLens({ ...BLUE_OUTLINE, id: 'lens-speedy1-aaaaaa', brightness: { channel: 'speed', low: 0, high: 255, gamma: 1 } }));
+  assert.equal(speedy.asksChange, true);
+  assert.notEqual(compileLens(sanitiseLens(BLUE_OUTLINE)).asksChange, true);
+});

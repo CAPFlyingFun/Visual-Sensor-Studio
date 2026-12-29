@@ -158,8 +158,13 @@ appear only for filters that read an older frame.
 **Compare with** picks the older frame: the last one, or 2, 4, 8 or 16 back. A
 slow thing hardly changes in a thirtieth of a second, so a longer gap lets the
 movement add up before it is measured. The picture still updates on every
-camera frame. Something fast shows twice at a long gap, because it is in two
-different places in the two frames.
+camera frame.
+
+A long gap has a trap: something that passed once shows again when the frame it
+was in becomes the one compared against. From 4 back up, a spot that looks now
+as it did twice as far back, and also halfway back, is taken for that echo and
+left dark. Something that had been resting on a spot and then left still shows
+where it was, because that spot really has changed.
 
 **Steady** lines the older frame up with the newest before they are compared, so
 a hand moving the phone does not light up the whole room. It works from the
@@ -188,7 +193,7 @@ the older frame had around that spot, plus a quarter of that range. Fine texture
 such as dead leaves reads differently on a grid when it shifts by half a square,
 though nothing in it moved, and this is what tells the two apart.
 
-**Detail** (Trails, Speed, Flow) uses the motion as a light: the scene is dimmed
+**Detail** (Difference, Trails, Speed, Flow) uses the motion as a light: the scene is dimmed
 and whatever moves is shown as the camera saw it, with some of the filter's
 colour over it.
 
@@ -236,6 +241,31 @@ the phone has drifted about a tenth of the picture the memory is moved once. If
 the picture cannot be placed for a while, the room is learned again.
 
 Compare with is hidden for these, because they do not compare with any one frame.
+
+## Ghost: what was added, and what is missing
+
+**Ghost** keeps one picture of the scene and shows everything that has changed
+since. **Remember** takes that picture again. Something added is shown as the
+camera sees it with a green tint. Something missing is drawn from the remembered
+picture, see-through and red, over the empty place. **Keep adding** leaves a
+faint copy of each thing that passes, one every time it has gone its own length,
+until the switch is turned off or Remember is tapped.
+
+Telling added from missing is a judgement, not a measurement. A changed spot is
+only different; which way round it is comes from three hints: whether the outline
+is in the picture now or only in the memory, which of the two colours matches
+more of the unchanged scene around it, and what the neighbouring pieces say.
+Something the same colour as what it stands on, or that fills much of the
+picture, can come out the wrong way round.
+
+- The brightness and colour of the light are followed from what has not changed.
+  A shadow or a patch of sun is a real change and shows as one.
+- With more than about two thirds of the picture different it is taken for some
+  other scene: nothing is coloured in, and the note says so. It picks up again
+  when the phone points back.
+- Branches in the wind show, but are not kept by Keep adding. It keeps things
+  that travelled, or that were put down and left for about a second.
+- The remembered picture is not saved. It is gone when the app closes.
 
 ## Frame rate and resolution share one set of modes
 
