@@ -1680,7 +1680,11 @@ void main() {
     color = mix(color, pale, pile.a * there * 0.6);
   }
   vec3 added = mix(scene, vec3(0.25, 1.0, 0.45) * (0.3 + y), 0.3);
-  vec3 missing = mix(vec3(y) * 0.34, vec3(1.0, 0.27, 0.24) * (0.22 + luma(memory.rgb) * 1.1), 0.82);
+  // Its own colours still show under the red, and dark and light are pulled
+  // apart, or a cat comes out as a flat red shape of a cat.
+  float was = luma(memory.rgb);
+  vec3 red = vec3(1.0, 0.2, 0.18) * (0.16 + 0.95 * smoothstep(0.05, 0.95, was));
+  vec3 missing = mix(vec3(y) * 0.34, mix(memory.rgb, red, 0.62), 0.8);
   color = mix(color, added, lit * smoothstep(0.3, 0.7, cell.r));
   color = mix(color, missing, lit * smoothstep(0.3, 0.7, cell.g));
   gl_FragColor = vec4(present(color, vUv), 1.0);

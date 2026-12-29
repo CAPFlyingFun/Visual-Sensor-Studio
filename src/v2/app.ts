@@ -3559,12 +3559,13 @@ let rememberedAt = 0;
 function ghostNote(): string {
   if (performance.now() - rememberedAt < 1500) return 'Remembered. Anything that changes from here on will show.';
   const reading = renderer.ghostReading;
-  if (!reading) return 'Point back at the scene you remembered, or tap Remember to use this one.';
+  if (!reading || reading.elsewhere) {
+    return 'This does not match the scene you remembered. Point back at it, or tap Remember to use this one.';
+  }
   const parts = [
     reading.added > 0 ? `${reading.added} added` : '',
     reading.missing > 0 ? `${reading.missing} missing` : ''
   ].filter(Boolean);
-  if (reading.share > 0.6) return 'Almost everything is different. Tap Remember to use the scene as it is now.';
   return parts.length > 0 ? `${parts.join(', ')}.` : 'Nothing has changed.';
 }
 

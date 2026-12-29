@@ -82,14 +82,20 @@ function spread(from: Uint8Array, into: Uint8Array, width: number, height: numbe
   }
 }
 
-/** Close small gaps, then fill whatever is fenced in on every side. */
-export function solidify(mask: Uint8Array, width: number, height: number): Uint8Array {
+/** Joins what is up to four cells apart, and leaves the outline where it was. */
+export function closeGaps(mask: Uint8Array, width: number, height: number): Uint8Array {
   const a = new Uint8Array(mask.length);
   const b = new Uint8Array(mask.length);
   spread(mask, a, width, height, 1);
   spread(a, b, width, height, 1);
   spread(b, a, width, height, 0);
   spread(a, b, width, height, 0);
+  return b;
+}
+
+/** Close small gaps, then fill whatever is fenced in on every side. */
+export function solidify(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const b = closeGaps(mask, width, height);
   // Walk in from the border over empty cells. What is empty and cannot be
   // reached is a hole, and a hole in a cat is cat.
   const outside = new Uint8Array(mask.length);

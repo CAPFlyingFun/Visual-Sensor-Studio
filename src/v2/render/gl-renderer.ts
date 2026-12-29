@@ -1077,7 +1077,7 @@ export class GlRenderer {
     gl.uniform1i(gl.getUniformLocation(program, 'uRamp'), 1);
     if (filter.needsShapes) this.bindShapes(program);
     if (filter.remembers) {
-      const pile = this.piled && this.ghosts && this.pileTextures ? this.pileTextures[0] : null;
+      const pile = this.piled && this.ghosts && !this.ghosts.elsewhere && this.pileTextures ? this.pileTextures[0] : null;
       gl.activeTexture(gl.TEXTURE6);
       gl.bindTexture(gl.TEXTURE_2D, pile ?? this.sourceTexture);
       gl.uniform1i(gl.getUniformLocation(program, 'uPile'), 6);

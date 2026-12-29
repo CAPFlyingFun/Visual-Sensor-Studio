@@ -14,21 +14,24 @@
  * Something swapped for something else has an edge in both, and is called added:
  * it is there, whatever was there before.
  *
- * AND ONE PATCH CAN BE BOTH. A foot moved half its width leaves the place it was
- * touching the place it is, and a cat walks across the empty spot. Where two
- * such meet, BOTH pictures change at once: now goes from floor to foot exactly
- * where the memory goes from foot to floor. Inside one thing only one of them
- * ever does. So patches are cut along that line first and judged in pieces.
+ * AND THE OUTLINE IS NOT ENOUGH. A foot moved half its width leaves a strip in
+ * front and a strip behind, each with floor on one side and unchanged foot on
+ * the other: each other's mirror image, with an edge in both pictures. So the
+ * colours are asked as well. Of the two a spot has had, now and then, the one
+ * more of the unchanged picture round about looks like is what things stand ON,
+ * and the other is the thing.
  *
- * AND SOMETIMES THE OUTLINE CANNOT SAY. A thing that moved less than its own
- * width leaves a strip in front and a strip behind, each with floor on one side
- * and unchanged foot on the other, and the two strips are each other's mirror
- * image. Then the smaller of the two colours is taken for the thing and the
- * larger for what it is on, which is what an eye does.
+ * AND ONE PATCH CAN BE BOTH, that foot's two strips touching or a cat walking
+ * across the spot it left. Going from floor to foot is the exact opposite change
+ * of going from foot to floor, so patches are cut where the change turns round.
+ * Then neighbouring pieces are held to each other. An edge between them in only
+ * ONE picture means they are the same kind: a cat in front of both floor and
+ * table leg, or a white shirt and black trousers on one lawn. An edge in BOTH
+ * means one is here and the other is gone.
  */
 
 import { ObjectTracker } from '../../vision/tracking.js';
-import { solidify } from './shapes.js';
+import { closeGaps, solidify } from './shapes.js';
 
 /** How much of a cell must differ from the memory for the cell to count, 0..255. */
 const CELL_THRESHOLD = 96;
@@ -50,97 +53,179 @@ export interface GhostReading {
   balance: [number, number, number];
   /** Share of the picture that does not match the memory. */
   share: number;
+  /** So much differs that this cannot be the scene that was remembered. */
+  elsewhere: boolean;
 }
 
+/** With this much of the picture different it is some other scene, and nothing can be said. */
+const ANOTHER_SCENE = 0.65;
+/** A thing smaller than this is not counted, or left on the pile. */
+const LEAST_TO_LEAVE = 12;
+/** And one that has gone less far than this, in cells, has not gone anywhere. */
+const LEAST_TRAVEL = 5;
+/** Something set down and not moved for this long is left on the pile too, in milliseconds. */
+const SET_DOWN = 900;
+
 interface Followed {
+  /** Where it was first seen, and where it has been lying still since when. */
+  firstX: number;
+  firstY: number;
+  /** Where it was, and how many cells, a frame ago. */
+  lastX: number;
+  lastY: number;
+  area: number;
+  stillX: number;
+  stillY: number;
+  stillSince: number;
   /** Where it was last left on the pile. */
   stampedX: number;
   stampedY: number;
   stamped: boolean;
 }
 
-/** How much a picture has to change across a step for the step to be an edge in it, 0..255. */
-const AN_EDGE = 26;
-/** How alike two neighbouring cells must be to be the same surface, 0..255. */
-const SAME_SURFACE = 14;
-/** And how alike to where the walk over that surface began. */
-const SAME_OVERALL = 48;
-/** An outline this undecided, of 1, is no answer. */
-const UNDECIDED = 0.45;
-/** Cells of border a piece needs before it can be judged on its own. */
-const LEAST_BORDER = 4;
+/** A change at least this big has a direction worth trusting, 0..255. */
+const A_CHANGE = 24;
+/** Two changes go the same way when the cosine of the angle between them is over this. */
+const SAME_WAY = 0;
+/** Red, green and blue together have to change this much across a step for an edge. */
+const AN_EDGE = 60;
+/** How many cells' worth of say each cell of shared border has. */
+const NEIGHBOURS_SAY = 6;
+/** How much the outline counts beside the colours. */
+const OUTLINE_SAYS = 0.6;
 
 const STEPS: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-function apart(picture: ArrayLike<number>, a: number, b: number): number {
-  return Math.max(Math.abs(picture[a * 4] - picture[b * 4]),
-    Math.abs(picture[a * 4 + 1] - picture[b * 4 + 1]), Math.abs(picture[a * 4 + 2] - picture[b * 4 + 2]));
-}
+/** Where to look round about a cell: five rings, each with as many places to look. */
+const ROUND_ABOUT: ReadonlyArray<readonly [number, number]> = [5, 9, 15, 23, 33].flatMap((radius, ring) =>
+  Array.from({ length: 16 }, (_, k): readonly [number, number] => {
+    const angle = (k + (ring % 2) / 2) * Math.PI / 8;
+    return [Math.round(Math.cos(angle) * radius), Math.round(Math.sin(angle) * radius)];
+  }));
 
-/** How many cells of one surface can be walked to from here in a picture, up to a limit. */
-function surface(picture: ArrayLike<number>, start: number, width: number, count: number, limit: number): number {
-  const seen = new Uint8Array(count);
-  const queue = [start];
-  seen[start] = 1;
-  for (let k = 0; k < queue.length && queue.length < limit; k++) {
-    const i = queue[k];
-    const x = i % width;
-    for (const n of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
-      if (n < 0 || n >= count || seen[n]) continue;
-      if (apart(picture, n, i) > SAME_SURFACE || apart(picture, n, start) > SAME_OVERALL) continue;
-      seen[n] = 1;
-      queue.push(n);
-    }
-  }
-  return queue.length;
+function away(a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number): number {
+  return Math.abs(a[i * 4] - b[j * 4]) + Math.abs(a[i * 4 + 1] - b[j * 4 + 1]) + Math.abs(a[i * 4 + 2] - b[j * 4 + 2]);
 }
 
 /**
  * For every cell that differs, which it is: towards 1 for something added,
- * towards -1 for something missing. Zero where nothing differs.
+ * towards -1 for something missing. Zero where nothing differs. `changed` is
+ * what differs as found, `patches` the same with its small gaps closed.
  */
 export function tellApart(
-  differs: Uint8Array, now: Uint8Array, then: ArrayLike<number>, width: number, height: number
+  changed: Uint8Array, patches: Uint8Array, now: Uint8Array, then: ArrayLike<number>,
+  width: number, height: number
 ): Float32Array {
-  const piece = new Int32Array(differs.length).fill(-1);
-  const pieces: Array<{ cells: number[]; now: number; then: number; border: number; beside: Map<number, number> }> = [];
+  const count = patches.length;
   const at = (x: number, y: number): number =>
     (x >= 0 && y >= 0 && x < width && y < height ? y * width + x : -1);
-  /** One further on in a direction if that is still inside the patch, else the cell itself. */
+
+  /** What the unchanged picture round about says of one cell, -1..1. */
+  const asked = (i: number): number => {
+    const x = i % width;
+    const y = (i / width) | 0;
+    let on = 0;
+    let looked = 0;
+    for (const [dx, dy] of ROUND_ABOUT) {
+      const n = at(x + dx, y + dy);
+      if (n < 0 || patches[n]) continue;
+      const likeNow = away(now, i, now, n);
+      const likeThen = away(then, i, now, n);
+      looked++;
+      on += (likeNow - likeThen) / Math.max(1, likeNow + likeThen);
+    }
+    return looked > 0 ? on / looked : 0;
+  };
+
+  /** How big the change is here, and which way each colour went. */
+  const change = (i: number, c: number): number => now[i * 4 + c] - then[i * 4 + c];
+  const size = new Float32Array(count);
+  for (let i = 0; i < count; i++) if (patches[i]) size[i] = Math.hypot(change(i, 0), change(i, 1), change(i, 2));
+
+  const piece = new Int32Array(count).fill(-1);
+  const pieces: Array<{
+    cells: number[]; lean: number;
+    /** By neighbour: cells of shared border, and how much each picture changes over it. */
+    beside: Map<number, [number, number, number]>;
+  }> = [];
+  // First the cells with a plain change, each joined to neighbours that changed
+  // the same way as the piece has so far. Only these: where one kind meets the
+  // other there is a row of cells that hardly changed, being half of each, and
+  // walking over those would join the two.
+  for (let start = 0; start < count; start++) {
+    if (size[start] < A_CHANGE || piece[start] >= 0) continue;
+    const cells = [start];
+    const way = [change(start, 0), change(start, 1), change(start, 2)];
+    piece[start] = pieces.length;
+    for (let k = 0; k < cells.length; k++) {
+      const x = cells[k] % width;
+      const y = (cells[k] / width) | 0;
+      for (const [dx, dy] of STEPS) {
+        const n = at(x + dx, y + dy);
+        if (n < 0 || piece[n] >= 0 || size[n] < A_CHANGE) continue;
+        const dot = change(n, 0) * way[0] + change(n, 1) * way[1] + change(n, 2) * way[2];
+        if (dot < SAME_WAY * size[n] * Math.hypot(way[0], way[1], way[2])) continue;
+        for (let c = 0; c < 3; c++) way[c] += change(n, c);
+        piece[n] = pieces.length;
+        cells.push(n);
+      }
+    }
+    pieces.push({ cells, lean: 0, beside: new Map() });
+  }
+  // Then the rest, each to the piece that reaches it first.
+  const queue: number[] = [];
+  for (let i = 0; i < count; i++) if (piece[i] >= 0) queue.push(i);
+  for (let next = 0, k = 0; ; k++) {
+    if (k === queue.length) {
+      while (next < count && (!patches[next] || piece[next] >= 0)) next++;
+      if (next === count) break;
+      piece[next] = pieces.length;
+      pieces.push({ cells: [next], lean: 0, beside: new Map() });
+      queue.push(next);
+    }
+    const i = queue[k];
+    for (const [dx, dy] of STEPS) {
+      const n = at((i % width) + dx, ((i / width) | 0) + dy);
+      if (n < 0 || !patches[n] || piece[n] >= 0) continue;
+      piece[n] = piece[i];
+      pieces[piece[i]].cells.push(n);
+      queue.push(n);
+    }
+  }
+
+  /** One further on if that is on the same side of the outline, else the cell itself. */
   const deeper = (x: number, y: number, dx: number, dy: number, inside: boolean): number => {
     const next = at(x + dx, y + dy);
-    return next >= 0 && (differs[next] === 1) === inside ? next : y * width + x;
+    return next >= 0 && (patches[next] === 1) === inside ? next : y * width + x;
   };
-  for (let start = 0; start < differs.length; start++) {
-    if (!differs[start] || piece[start] >= 0) continue;
-    const id = pieces.length;
-    const cells = [start];
-    const beside = new Map<number, number>();
+  for (let id = 0; id < pieces.length; id++) {
+    const { cells, beside } = pieces[id];
     // Signs kept and added up by direction, as walkBorders does it and for the
     // same reason: across texture the differences cancel, across an outline not.
     const sums = new Map<number, Float64Array>();
-    let border = 0;
-    piece[start] = id;
-    for (let k = 0; k < cells.length; k++) {
-      const i = cells[k];
+    let said = 0;
+    let weight = 0;
+    for (const i of cells) {
       const x = i % width;
       const y = (i / width) | 0;
+      if (changed[i]) {
+        said += asked(i) * size[i];
+        weight += size[i];
+      }
       for (const [dx, dy] of STEPS) {
         const n = at(x + dx, y + dy);
-        if (n < 0) continue;
-        if (differs[n]) {
-          if (piece[n] === id) continue;
-          // Measured a cell further out on each side: the edge runs through the
-          // two in the middle, which are half of each.
-          const near = deeper(x, y, -dx, -dy, true);
-          const far = deeper(x + dx, y + dy, dx, dy, true);
-          const cut = apart(now, near, far) > AN_EDGE && apart(then, near, far) > AN_EDGE;
-          if (cut) {
-            if (piece[n] >= 0) beside.set(piece[n], (beside.get(piece[n]) ?? 0) + 1);
-          } else if (piece[n] < 0) {
-            piece[n] = id;
-            cells.push(n);
-          }
+        if (n < 0 || piece[n] === id) continue;
+        if (patches[n]) {
+          // Two cells apart on each side: the one in the middle is half of each.
+          const mine = at(x - dx, y - dy);
+          const theirs = at(x + 2 * dx, y + 2 * dy);
+          const from = mine >= 0 && piece[mine] === id ? mine : i;
+          const to = theirs >= 0 && piece[theirs] === piece[n] ? theirs : n;
+          const shared = beside.get(piece[n]) ?? [0, 0, 0];
+          shared[0]++;
+          shared[1] += away(now, from, now, to);
+          shared[2] += away(then, from, then, to);
+          beside.set(piece[n], shared);
           continue;
         }
         const near = deeper(x, y, -dx, -dy, true);
@@ -152,7 +237,6 @@ export function tellApart(
           sum[c] += now[near * 4 + c] - now[far * 4 + c];
           sum[3 + c] += then[near * 4 + c] - then[far * 4 + c];
         }
-        border++;
       }
     }
     let acrossNow = 0;
@@ -161,35 +245,34 @@ export function tellApart(
       acrossNow += Math.hypot(sum[0], sum[1], sum[2]);
       acrossThen += Math.hypot(sum[3], sum[4], sum[5]);
     }
-    pieces.push({ cells, now: acrossNow, then: acrossThen, border, beside });
+    pieces[id].lean = (weight > 0 ? said / weight : 0)
+      + OUTLINE_SAYS * (acrossNow - acrossThen) / Math.max(1, acrossNow + acrossThen);
   }
-  const leans = pieces.map(({ cells, now: a, then: b, border }) => {
-    if (border < LEAST_BORDER) return 0;
-    const outline = (a - b) / Math.max(1, a + b);
-    if (Math.abs(outline) >= UNDECIDED || cells.length < LEAST_CELLS) return outline;
-    // From three places in it, because any one cell may be half of an edge.
-    let nowSize = 0;
-    let thenSize = 0;
-    for (const share of [0.25, 0.5, 0.75]) {
-      const from = cells[(cells.length * share) | 0];
-      nowSize += surface(now, from, width, differs.length, differs.length / 4);
-      thenSize += surface(then, from, width, differs.length, differs.length / 4);
-    }
-    return outline * 0.4 + (thenSize - nowSize) / (thenSize + nowSize);
-  });
-  const out = new Float32Array(differs.length);
-  for (let id = 0; id < pieces.length; id++) {
-    let lean = leans[id];
-    if (pieces[id].border < LEAST_BORDER) {
-      // Shut in by other pieces, it cannot be judged by its own outline. But it
-      // was cut from them because it is the OTHER kind.
-      let most = 0;
-      for (const [other, shared] of pieces[id].beside) {
-        if (shared > most && leans[other] !== 0) { most = shared; lean = -leans[other]; }
+
+  // Settled together, the ones with most to say first.
+  const order = pieces.map((_, id) => id)
+    .sort((a, b) => Math.abs(pieces[b].lean) * pieces[b].cells.length - Math.abs(pieces[a].lean) * pieces[a].cells.length);
+  const kind = new Int8Array(pieces.length);
+  for (let round = 0; round < 6; round++) {
+    let settled = true;
+    for (const id of order) {
+      const { cells, lean, beside } = pieces[id];
+      let says = lean * cells.length;
+      for (const [other, [shared, inNow, inThen]] of beside) {
+        const less = Math.min(inNow, inThen) / shared;
+        const more = Math.max(inNow, inThen) / shared;
+        const alike = more < AN_EDGE || less < more * 0.4 ? 1 : less > AN_EDGE && less > more * 0.6 ? -1 : 0;
+        says += alike * kind[other] * shared * NEIGHBOURS_SAY;
       }
-      if (lean === 0) lean = 0.01;
+      const is = says >= 0 ? 1 : -1;
+      if (is !== kind[id]) { kind[id] = is; settled = false; }
     }
-    for (const i of pieces[id].cells) out[i] = lean;
+    if (settled) break;
+  }
+  const out = new Float32Array(count);
+  for (let id = 0; id < pieces.length; id++) {
+    const says = kind[id] * (0.3 + Math.min(0.7, Math.abs(pieces[id].lean)));
+    for (const i of pieces[id].cells) out[i] = says;
   }
   return out;
 }
@@ -199,18 +282,27 @@ export function measureBalance(
   cells: Uint8Array, memory: Uint8Array, differs: Uint8Array
 ): [number, number, number] {
   const out: [number, number, number] = [1, 1, 1];
+  // Counted into narrow bins rather than sorted: this runs on every frame.
+  const bins = 512;
+  const counts = new Uint32Array(bins);
   for (let c = 0; c < 3; c++) {
-    const ratios: number[] = [];
+    counts.fill(0);
+    let total = 0;
     for (let i = 0; i < differs.length; i++) {
       // Too dark or blown out, and the ratio is mostly rounding.
       const then = memory[i * 4 + c];
       const now = cells[i * 4 + c];
       if (differs[i] || then < 24 || then > 235 || now > 250) continue;
-      ratios.push(now / then);
+      counts[Math.min(bins - 1, (now / then) * (bins / 4) | 0)]++;
+      total++;
     }
-    if (ratios.length < differs.length * 0.05) continue;
-    ratios.sort((a, b) => a - b);
-    out[c] = Math.min(MOST_BALANCE, Math.max(1 / MOST_BALANCE, ratios[ratios.length >> 1]));
+    if (total < differs.length * 0.05) continue;
+    let bin = 0;
+    let before = 0;
+    while (before + counts[bin] < total / 2) before += counts[bin++];
+    // How far into its bin the middle one falls.
+    const ratio = (bin + (total / 2 - before) / counts[bin]) * 4 / bins;
+    out[c] = Math.min(MOST_BALANCE, Math.max(1 / MOST_BALANCE, ratio));
   }
   return out;
 }
@@ -271,6 +363,18 @@ export class GhostKeeper {
     const raw = new Uint8Array(count);
     let differs = 0;
     for (let i = 0; i < count; i++) if (cells[i * 4 + 3] >= CELL_THRESHOLD) { raw[i] = 1; differs++; }
+    if (differs > count * ANOTHER_SCENE) {
+      // Pointed at something else, or covered. Colouring all of it in would say
+      // everything is new and everything is missing, which is no answer.
+      this.arrivals.reset();
+      this.departures.reset();
+      this.stamps.clear();
+      this.leaning = null;
+      return {
+        texels: new Uint8Array(count * 4), stamp: null, added: 0, missing: 0,
+        balance: [this.balance[0], this.balance[1], this.balance[2]], share: differs / count, elsewhere: true
+      };
+    }
     const measured = measureBalance(cells, memory, raw);
     for (let c = 0; c < 3; c++) this.balance[c] += (measured[c] - this.balance[c]) * 0.25;
 
@@ -279,33 +383,35 @@ export class GhostKeeper {
     const lit = new Float32Array(count * 4);
     for (let i = 0; i < count; i++) for (let c = 0; c < 3; c++) lit[i * 4 + c] = memory[i * 4 + c] * this.balance[c];
 
-    // Judged as found and filled in afterwards, each kind by itself. Filled
-    // first, the unchanged middle of a foot that moved a little would join the
-    // place it left to the place it went.
-    const leans = tellApart(raw, cells, lit, width, height);
+    // Small gaps are closed before it is judged and holes filled after, each
+    // kind by itself. Filled first, the unchanged middle of a foot that moved a
+    // little would join the place it left to the place it went.
+    const patches = closeGaps(raw, width, height);
+    const leans = tellApart(raw, patches, cells, lit, width, height);
     if (!this.leaning || this.leaning.length !== count) this.leaning = new Float32Array(count);
-    let here = new Uint8Array(count);
-    let gone = new Uint8Array(count);
+    const isHere = new Uint8Array(count);
+    const isGone = new Uint8Array(count);
     for (let i = 0; i < count; i++) {
-      if (!raw[i]) { this.leaning[i] = 0; continue; }
+      if (!patches[i]) { this.leaning[i] = 0; continue; }
       this.leaning[i] = this.leaning[i] === 0 ? leans[i] : this.leaning[i] + (leans[i] - this.leaning[i]) * 0.35;
-      if (this.leaning[i] >= -0.05) here[i] = 1; else gone[i] = 1;
+      if (this.leaning[i] >= 0) isHere[i] = 1; else isGone[i] = 1;
     }
-    const [wasHere, wasGone] = [here, gone];
-    here = solidify(here, width, height) as Uint8Array<ArrayBuffer>;
-    gone = solidify(gone, width, height) as Uint8Array<ArrayBuffer>;
+    const here = solidify(isHere, width, height);
+    const gone = solidify(isGone, width, height);
     for (let i = 0; i < count; i++) {
-      if (wasGone[i]) here[i] = 0;
-      if (wasHere[i] || here[i]) gone[i] = 0;
+      if (isGone[i]) here[i] = 0;
+      if (here[i]) gone[i] = 0;
     }
 
     const texels = new Uint8Array(count * 4);
+    /** Cells in each thing of the kind last marked. */
+    const sizes = new Map<number, number>();
     const mark = (
       tracker: ObjectTracker, mask: Uint8Array, channel: 0 | 1
     ): ReadonlySet<number> => {
       const tracks = tracker.update(mask, width, height, now);
       const labels = tracker.labels!;
-      const sizes = new Map<number, number>();
+      sizes.clear();
       for (let i = 0; i < count; i++) if (labels[i]) sizes.set(labels[i], (sizes.get(labels[i]) ?? 0) + 1);
       const shown = new Set<number>();
       for (const track of tracks) {
@@ -322,8 +428,11 @@ export class GhostKeeper {
       }
       return shown;
     };
+    /** Of those, the ones big enough to be worth counting out loud. */
+    const worthCounting = (shown: ReadonlySet<number>): number =>
+      [...shown].filter((label) => (sizes.get(label) ?? 0) >= LEAST_TO_LEAVE).length;
+    const missing = worthCounting(mark(this.departures, gone, 1));
     const added = mark(this.arrivals, here, 0);
-    const missing = mark(this.departures, gone, 1);
 
     let stamp: Uint8Array | null = null;
     if (piling) {
@@ -331,10 +440,34 @@ export class GhostKeeper {
       const wanted = new Set<number>();
       for (const track of this.arrivals.objects) {
         alive.add(track.id);
-        if (!added.has(track.label)) continue;
+        if (!added.has(track.label) || (sizes.get(track.label) ?? 0) < LEAST_TO_LEAVE) continue;
         let known = this.stamps.get(track.id);
-        if (!known) this.stamps.set(track.id, known = { stampedX: 0, stampedY: 0, stamped: false });
-        if (!this.readyToStamp(known, track, width, height)) continue;
+        if (!known) {
+          this.stamps.set(track.id, known = {
+            firstX: track.centerX, firstY: track.centerY, lastX: track.centerX, lastY: track.centerY,
+            area: sizes.get(track.label)!, stillX: track.centerX, stillY: track.centerY,
+            stillSince: now, stampedX: 0, stampedY: 0, stamped: false
+          });
+        }
+        // Half gone, twice the size or somewhere else altogether since the last
+        // frame: another leaf, taken for the same one. Nothing has travelled.
+        const area = sizes.get(track.label)!;
+        const step = Math.hypot(track.centerX - known.lastX, track.centerY - known.lastY);
+        if (step > Math.max(3, (track.width + track.height) / 6)
+          || area > known.area * 1.6 || area < known.area / 1.6) {
+          known.firstX = track.centerX;
+          known.firstY = track.centerY;
+          known.stillSince = now;
+        }
+        known.lastX = track.centerX;
+        known.lastY = track.centerY;
+        known.area = area;
+        if (Math.hypot(track.centerX - known.stillX, track.centerY - known.stillY) > 1) {
+          known.stillX = track.centerX;
+          known.stillY = track.centerY;
+          known.stillSince = now;
+        }
+        if (!this.readyToStamp(known, track, width, height, now)) continue;
         wanted.add(track.label);
         known.stamped = true;
         known.stampedX = track.centerX;
@@ -355,9 +488,10 @@ export class GhostKeeper {
     }
     return {
       texels: haloed(texels, width, height), stamp,
-      added: added.size, missing: missing.size,
+      added: worthCounting(added), missing,
       balance: [this.balance[0], this.balance[1], this.balance[2]],
-      share: differs / count
+      share: differs / count,
+      elsewhere: false
     };
   }
 
@@ -365,16 +499,23 @@ export class GhostKeeper {
    * A ROW OF CATS, NOT A SMEAR OF CAT. A thing is laid down once it is wholly in
    * view, and again each time it has gone its own length, so each one is beside
    * the last instead of on top of it.
+   *
+   * And it has to have come from somewhere, or been put down and left. A branch
+   * in the wind differs from the memory all day long and does neither.
    */
   private readyToStamp(
     known: Followed, track: { centerX: number; centerY: number; width: number; height: number;
-      confidence: number }, width: number, height: number
+      confidence: number }, width: number, height: number, now: number
   ): boolean {
     if (track.confidence < SHOWN_CONFIDENCE) return false;
     const left = track.centerX - track.width / 2;
     const top = track.centerY - track.height / 2;
     if (left < 1 || top < 1 || left + track.width > width - 1 || top + track.height > height - 1) return false;
-    if (!known.stamped) return true;
+    if (!known.stamped) {
+      return Math.hypot(track.centerX - known.firstX, track.centerY - known.firstY)
+          >= Math.max(LEAST_TRAVEL, (track.width + track.height) * 0.15)
+        || now - known.stillSince >= SET_DOWN;
+    }
     const dx = Math.abs(track.centerX - known.stampedX);
     const dy = Math.abs(track.centerY - known.stampedY);
     return dx >= track.width * 1.02 || dy >= track.height * 1.02;
