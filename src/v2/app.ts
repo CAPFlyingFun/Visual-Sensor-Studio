@@ -81,7 +81,7 @@ import {
   FRAME_AVERAGE_LEVELS, NOMINAL_FPS, conversionNote, frameAverageById, framesForLevel
 } from './render/frame-average.js';
 import {
-  COMPARE_LEVELS, backForLevel, compareById, compareNote, speedScaleNote
+  COMPARE_LEVELS, backForFilter, backForLevel, blipNote, compareById, compareNote, speedScaleNote
 } from './render/motion-compare.js';
 import {
   ZEBRA_LEVELS, PEAKING_LEVELS, peakingById, peakingThreshold, zebraById, zebraThreshold
@@ -371,6 +371,13 @@ function measureCensuses(
     : null;
 }
 
+/** Compare with and Steady, handed to the renderer as the active filter reads them. */
+function setComparison(): void {
+  const { activeFilter, compareWith, steady } = readState();
+  renderer.setComparison(
+    backForFilter(compareWith, filterById(activeFilter)?.needsMiddle === true), steady);
+}
+
 function renderPreview(now: number): void {
   const { source, geometry, activeFilter, recording } = readState();
   if (!source) return;
@@ -431,7 +438,7 @@ function renderPreview(now: number): void {
   // Stateful filters (Speed, Trails) advance their memory at the ANALYSIS
   // size — the same bounded size the frame history uses.
   const frames = framesForLevel(readState().frameAverage, readState().deliveredFps);
-  renderer.setComparison(backForLevel(readState().compareWith), readState().steady);
+  setComparison();
   if (renderer.render(activeFilter, target, resolved.analysis, {
     fps: readState().deliveredFps,
     histogram: { bins: histogram.bins, dominant: histogram.dominant, version: histogramVersion },
@@ -2843,7 +2850,7 @@ function drawImportFrame(): boolean {
   const { activeFilter } = readState();
   if (importRefusal(activeFilter, true)) return false;
   const resolved = resolveGeometry(size, geometryInputs());
-  renderer.setComparison(backForLevel(readState().compareWith), readState().steady);
+  setComparison();
   if (!renderer.uploadFrame(clip)
     || !renderer.render(activeFilter, size, resolved.analysis)) return false;
   // A temporal filter compares against the PREVIOUS frame, so the clip has to
@@ -3518,7 +3525,8 @@ function renderMotionPanel(): void {
   }
   const scale = activeFilter === 'speed' && geometry
     ? ` ${speedScaleNote(backForLevel(compareWith), geometry.analysis.width)}` : '';
-  setText('v2CompareNote', compareNote(compareWith, deliveredFps) + scale);
+  setText('v2CompareNote', filter?.needsMiddle
+    ? blipNote(compareWith, deliveredFps) : compareNote(compareWith, deliveredFps) + scale);
   byId('v2SteadyPicture').setAttribute('aria-pressed', String(steady));
   setText('v2SteadyPictureNote', steadyNote(steady));
 }

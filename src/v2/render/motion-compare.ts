@@ -60,6 +60,23 @@ export function compareNote(id: string, deliveredFps: number): string {
   return `Compares with ${seconds.toFixed(2)} s ago${measured ? '' : ' (at 30 fps, until measured)'}. ${level.note}`;
 }
 
+/**
+ * How far back THIS filter looks. Blip needs a frame between the two ends, so
+ * "last frame" means two back for it: the shortest visit there is.
+ */
+export function backForFilter(id: string, needsMiddle: boolean): number {
+  return needsMiddle ? Math.max(2, backForLevel(id)) : backForLevel(id);
+}
+
+/** Compare with, as it reads for Blip: how short a visit counts, and the delay. */
+export function blipNote(id: string, deliveredFps: number): string {
+  const back = backForFilter(id, true);
+  const fps = deliveredFps > 1 ? deliveredFps : NOMINAL_FPS;
+  const assumed = deliveredFps > 1 ? '' : ' (at 30 fps, until measured)';
+  return `Marks what came and went within ${back} frames, ${(back / fps).toFixed(2)} s${assumed}. `
+    + 'Further back also catches slower visits.';
+}
+
 /** What Speed calls full brightness: this many analysis pixels between the two frames, at 30 fps. */
 export const SPEED_FULL_SCALE = 8;
 

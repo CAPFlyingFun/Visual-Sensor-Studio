@@ -151,8 +151,8 @@ scale, neither of which this app has.
 
 ## Compare with, and Steady
 
-Difference, Motion, Speed, Trails and Flow all subtract an older frame from the
-newest one. Two controls under the filter strip decide what they can see. They
+Difference, Motion, Speed, Trails, Motion Emboss, Blip and Flow all compare the
+newest frame with an older one. Two controls under the filter strip decide what they can see. They
 appear only for filters that read an older frame.
 
 **Compare with** picks the older frame: the last one, or 2, 4, 8 or 16 back. A
@@ -175,6 +175,23 @@ and far things shift by different amounts, which one movement cannot undo.
 Speed is corrected for the frame rate the camera delivers, so the same movement
 reads the same at 30 and 60 fps. Its brightest colour means something slower as
 the gap gets longer, and the note says what.
+
+## Emboss, Motion Emboss and Blip
+
+**Emboss** draws the slope of the picture's brightness, lit from the top left.
+It is shading, not a height map: bright looks raised because of the light, not
+because anything was measured. A soft limit keeps faint slopes visible without
+turning hard edges into solid bars.
+
+**Motion Emboss** shows the signed change since the older frame, so a still
+scene is flat grey and only what moved is carved out of it.
+
+**Blip** marks things that were there only for a moment. It takes the newest
+frame, an older one, and the one halfway between, and marks a spot where the
+middle frame differs from both ends, and from everything right beside that spot
+in both. Something that stays, leaves or creeps matches one end or the other. A
+mark fades over two seconds. The picture it is judging is half the gap old, so
+the mark appears a moment late. It cannot see something that no frame caught.
 
 ## Frame rate and resolution share one set of modes
 

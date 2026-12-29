@@ -699,7 +699,7 @@ test('an import cannot disturb the live camera pipeline', () => {
   const renderTs = readFileSync(new URL('../src/v2/render/gl-renderer.ts', import.meta.url), 'utf8');
   assert.match(renderTs, /if \(!gl \|\| !\(frames > 1\) \|\| size\.width <= 0/,
     'averaging needs more than one frame, so a lone import render cannot advance it');
-  assert.match(renderTs, /filter\.state && stateSize\s*\? this\.advanceState\(filter, stateSize, previous, extras\.fps \?\? 0\) : null/,
+  assert.match(renderTs, /filter\.state && stateSize\s*\? this\.advanceState\(filter, stateSize, previous, middle, extras\.fps \?\? 0\) : null/,
     'no stateSize means no state pass');
   // The import call site really does pass neither.
   // THE POINT IS THE ABSENT stateSize, not the argument count: an imported

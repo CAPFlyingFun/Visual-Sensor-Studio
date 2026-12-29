@@ -595,8 +595,8 @@ test('FILTERS is the one list: unique ids, honest metadata, real shaders', () =>
       `${filter.id}: temporal metadata and shader body must agree`);
   }
   assert.deepEqual(FILTERS.map((f) => f.id),
-    ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'chrono', 'slitscan',
-     'edges', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
+    ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip',
+     'chrono', 'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
   // Milestone D's second stage: Speed and Trails carry their memory in a
   // state pass, at ANALYSIS resolution, and decline stills like Motion.
   for (const id of ['speed', 'trails']) {
@@ -1294,6 +1294,14 @@ test('a filter that needs a step says so, derived from what it needs', () => {
   assert.equal(tipFor(filterById('difference')).id, 'temporal');
   assert.equal(tipFor(filterById('trails')).id, 'temporal');
   assert.match(tipFor(filterById('speed')).steps.join(' '), /still scene reads dark/);
+
+  // Motion Emboss rests at grey, not black, and a tip that said "dark" would
+  // describe a different filter. Blip marks nothing that moves slowly.
+  assert.match(tipFor(filterById('motionemboss')).steps.join(' '), /still scene is flat grey/);
+  assert.match(tipFor(filterById('blip')).steps.join(' '), /quickly/);
+  assert.equal(tipFor(filterById('emboss')), null);
+  // Every one of them can be photographed, so no tip may say otherwise.
+  assert.doesNotMatch(tipFor(filterById('speed')).steps.join(' '), /[Ss]tills are declined/);
 
   // A filter that shows its result on the first tap gets no lecture.
   assert.equal(tipFor(filterById('rgb')), null);

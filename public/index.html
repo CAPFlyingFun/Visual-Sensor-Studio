@@ -210,6 +210,13 @@
     .thumb { height: 53px; border-radius: 8px; background: linear-gradient(135deg, #182838, #07111a); margin-bottom: 6px; }
     .thumb-ironbow { background: linear-gradient(135deg, #07124a, #51118c, #d52078, #ff5c37, #ffd93d); }
     .thumb-edges { background: repeating-linear-gradient(135deg, #05080a 0 8px, #e8f2fa 8px 10px, #05080a 10px 18px); }
+    .thumb-emboss { background: radial-gradient(circle at 50% 50%, #7f858b 0 30%, transparent 31%),
+      radial-gradient(circle at 44% 44%, #f2f5f7 0 36%, transparent 37%),
+      radial-gradient(circle at 56% 56%, #2c3136 0 36%, #7f858b 37%); }
+    .thumb-motionemboss { background: linear-gradient(105deg, #7f858b 0 44%, #f2f5f7 46% 52%, #7f858b 54% 62%, #2c3136 64% 70%, #7f858b 72%); }
+    .thumb-blip { background: radial-gradient(circle at 20% 66%, #d9341a 0 7%, transparent 8%),
+      radial-gradient(circle at 50% 48%, #ffbf1a 0 8%, transparent 9%),
+      radial-gradient(circle at 80% 30%, #fff 0 9%, transparent 10%), #12181f; }
     .thumb-difference { background: linear-gradient(135deg, #07124a 0 38%, #d52078 52%, #ff5c37 60%, #07124a 74%); }
     .thumb-speed { background: linear-gradient(90deg, #07124a 0 30%, #51118c 45%, #ff5c37 62%, #ffd93d 72%, #fff 78%, #07124a 84%); }
     .thumb-trails { background: linear-gradient(135deg, #07124a 0 20%, #2a0e5c 35%, #7a1a6a 50%, #d52078 65%, #ff9a3d 80%, #ffd93d 90%); }
@@ -700,7 +707,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.113.0</span>
+      <span class="pill" id="v2Badge">v0.114.0</span>
     </span>
   </header>
 

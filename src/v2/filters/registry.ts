@@ -28,6 +28,11 @@ export interface FilterDefinition {
   temporal: boolean;
   supportsPhoto: boolean;
   supportsVideo: boolean;
+  /**
+   * Also reads uMiddle, the frame HALFWAY back to uPrevious (Blip). Needs at
+   * least two frames kept, and lines up with this frame like uPrevious does.
+   */
+  needsMiddle?: boolean;
   /** Fragment shader; samples uFrame, may read uTexel, uRamp, uPrevious, uState. */
   fragment: string;
   /**
@@ -110,6 +115,7 @@ varying vec2 vUv;
 uniform sampler2D uFrame;
 uniform sampler2D uRamp;
 uniform sampler2D uPrevious;
+uniform sampler2D uMiddle;
 uniform sampler2D uState;
 uniform vec2 uTexel;
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
@@ -922,6 +928,99 @@ void main() {
   gl_FragColor = vec4(smoothed, smoothed, smoothed, 1.0);
 }`;
 
+/**
+ * MOTION EMBOSS'S FIELD: the change since the older frame, WITH ITS SIGN, at
+ * analysis resolution for the reason every frame comparison here is.
+ *
+ * Half grey is no change, lighter got brighter, darker got darker. Averaged
+ * over a small cross and gated, so sensor grain leaves the grey flat instead of
+ * covering it in sand.
+ */
+/**
+ * A neighbouring spot, kept inside the picture. Past the border each texture
+ * repeats its OWN last pixel, and the camera frame's is a quarter the size of
+ * an older frame's, so the two disagreed along the edge of a still picture.
+ */
+const NEIGHBOUR = `vec2 beside(vec2 offset) {
+  return clamp(vUv + offset * uTexel, uTexel * 0.5, 1.0 - uTexel * 0.5);
+}
+`;
+const MIDDLE_GREY = 'const float MIDDLE_GREY = 128.0 / 255.0;\n';
+
+export const MOTION_EMBOSS_STATE = HEADER + MIDDLE_GREY + NEIGHBOUR + `float change(vec2 uv) {
+  return luma(texture2D(uFrame, uv).rgb) - luma(texture2D(uPrevious, uv).rgb);
+}
+
+void main() {
+  float d = (change(vUv) * 2.0
+    + change(beside(vec2(-1.0, 0.0))) + change(beside(vec2(1.0, 0.0)))
+    + change(beside(vec2(0.0, -1.0))) + change(beside(vec2(0.0, 1.0)))) / 6.0;
+  d *= smoothstep(0.006, 0.024, abs(d));
+  // Centred on 128/255, a value the channel can hold exactly: a plain half
+  // rounds to one side, and the "flat" grey would then lean that way.
+  float field = clamp(MIDDLE_GREY + d * 0.5, 0.0, 1.0);
+  gl_FragColor = vec4(field, field, field, 1.0);
+}`;
+
+/**
+ * BLIP: something that was there only for a moment.
+ *
+ * Joshua, 2026-12-29: "an object is moving really fast and is in maybe 2-3
+ * frames, it can flag it and look for objects that where not there very long".
+ *
+ * Three frames: the newest, an older one, and the one HALFWAY between. A blip
+ * is a spot where the middle frame differs from BOTH ends in the same
+ * direction. A wall is the same in all three. Something that arrives and stays
+ * matches the newest; something that was there and left matches the oldest; a
+ * slow thing is still covering the spot at one end or the other. Only a thing
+ * that came AND went stands alone in the middle.
+ *
+ * WHY THIS IS NOT SPEED. Speed asks how fast an edge moves, and needs to see
+ * the edge in two neighbouring places. A thing that crosses the picture in
+ * three frames is never in neighbouring places; it is here, then over there.
+ *
+ * Per colour channel, so a red thing over an equally bright green field counts.
+ * The middle is averaged over a small cross: one pixel alone is grain.
+ *
+ * THE MARK IS HELD FOR TWO SECONDS, by the clock rather than by frames, because
+ * a mark that lasts one frame is as easy to miss as the thing itself.
+ */
+export const BLIP_STATE = HEADER + NEIGHBOUR + `uniform float uFps;
+const float FLOOR = 0.05;
+const float SURE = 0.12;
+const float HOLD_SECONDS = 2.0;
+
+/** The darkest and brightest of a spot and its four neighbours, per channel. */
+void range(sampler2D frame, out vec3 low, out vec3 high) {
+  vec3 c = texture2D(frame, vUv).rgb;
+  vec3 l = texture2D(frame, beside(vec2(-1.0, 0.0))).rgb;
+  vec3 r = texture2D(frame, beside(vec2(1.0, 0.0))).rgb;
+  vec3 u = texture2D(frame, beside(vec2(0.0, -1.0))).rgb;
+  vec3 d = texture2D(frame, beside(vec2(0.0, 1.0))).rgb;
+  low = min(c, min(min(l, r), min(u, d)));
+  high = max(c, max(max(l, r), max(u, d)));
+}
+
+void main() {
+  vec3 middle = (texture2D(uMiddle, vUv).rgb * 2.0
+    + texture2D(uMiddle, beside(vec2(-1.0, 0.0))).rgb + texture2D(uMiddle, beside(vec2(1.0, 0.0))).rgb
+    + texture2D(uMiddle, beside(vec2(0.0, -1.0))).rgb + texture2D(uMiddle, beside(vec2(0.0, 1.0))).rgb) / 6.0;
+  // DIFFERENT FROM EVERYTHING BESIDE IT, not just from the same spot. Frames
+  // lined up to within half a pixel still disagree along every sharp edge, and
+  // that is a disagreement with the neighbour, not a visitor.
+  vec3 lowNow, highNow, lowOld, highOld;
+  range(uFrame, lowNow, highNow);
+  range(uPrevious, lowOld, highOld);
+  vec3 brighter = middle - max(highNow, highOld);
+  vec3 darker = min(lowNow, lowOld) - middle;
+  vec3 both = max(brighter, darker);
+  float found = max(both.r, max(both.g, both.b));
+  float mark = smoothstep(FLOOR, SURE, found);
+  float fade = 1.0 / (HOLD_SECONDS * (uFps > 1.0 ? uFps : 30.0));
+  float held = max(mark, texture2D(uState, vUv).r - fade);
+  gl_FragColor = vec4(held, held, held, 1.0);
+}`;
+
 export const AMPLIFY_STATE = HEADER + `const float FAST = 0.5;
 const float SLOW = 0.06;
 
@@ -1089,6 +1188,44 @@ void main() {
 }`
   },
   {
+    id: 'motionemboss',
+    note: 'Anything still turns flat grey, and only what moves looks raised out of it. The bright side is where it got lighter, the dark side where it got darker. Set how far back it compares below, and turn on Steady if the phone is in your hand.',
+    name: 'Motion Emboss',
+    family: 'motion',
+    temporal: true,
+    supportsPhoto: true,
+    supportsVideo: true,
+    // An emboss is a picture minus a shifted copy of itself. Here the MOVEMENT
+    // does the shifting, so a still thing cancels to grey and a moving one is
+    // carved by exactly as far as it went. Same easing as Emboss, for the same
+    // reason: faint things keep their gain.
+    state: MOTION_EMBOSS_STATE,
+    fragment: HEADER + MIDDLE_GREY + `void main() {
+  float slope = (texture2D(uState, vUv).r - MIDDLE_GREY) * 10.0;
+  float lit = 0.5 + 0.5 * slope / (1.0 + abs(slope));
+  gl_FragColor = vec4(present(vec3(lit), vUv), 1.0);
+}`
+  },
+  {
+    id: 'blip',
+    note: 'Marks anything that was there only for a moment: a bird, a bug, something crossing in two or three frames. Something slow, or that stays, is not marked. New marks are white and fade through yellow to red over two seconds. It cannot see something so fast that no frame caught it.',
+    name: 'Blip',
+    family: 'motion',
+    temporal: true,
+    needsMiddle: true,
+    supportsPhoto: true,
+    supportsVideo: true,
+    // The scene dimmed under the marks, as Motion does it, so a mark says WHERE.
+    state: BLIP_STATE,
+    fragment: HEADER + `void main() {
+  float base = luma(texture2D(uFrame, vUv).rgb) * 0.4;
+  float held = texture2D(uState, vUv).r;
+  vec3 hot = mix(vec3(0.85, 0.10, 0.05), vec3(1.0, 0.75, 0.10), smoothstep(0.1, 0.6, held));
+  hot = mix(hot, vec3(1.0), smoothstep(0.7, 1.0, held));
+  gl_FragColor = vec4(present(mix(vec3(base), hot, smoothstep(0.02, 0.25, held)), vUv), 1.0);
+}`
+  },
+  {
     id: 'chrono',
     note: 'Three moments at once: red is the oldest, green the middle, blue the newest. Anything that has not moved lands identically in all three and comes out grey, so a still room looks like itself — and anything that moved splits into coloured fringes whose ORDER gives the direction it travelled. Red leading means it came from there; blue leading means it is heading there.',
     name: 'Chrono',
@@ -1134,6 +1271,36 @@ void main() {
     fragment: HEADER + `void main() {
   float g = clamp(sobelLuma(vUv, uTexel), 0.0, 1.0);
   gl_FragColor = vec4(present(vec3(g), vUv), 1.0);
+}`
+  },
+  {
+    id: 'emboss',
+    note: 'The picture as if pressed into grey clay and lit from the top left. It shows where brightness CHANGES, so faint things in a flat area stand up. Bright looks raised, but that is shading, not measured height.',
+    name: 'Emboss',
+    family: 'view',
+    temporal: false,
+    supportsPhoto: true,
+    supportsVideo: true,
+    /*
+     * THE SLOPE TOWARDS THE LIGHT, at two sizes. The fine one is the crisp
+     * chiselled edge; the broad one is what lets a soft-edged thing, which has
+     * no crisp edge anywhere, rise out of the background at all.
+     *
+     * s / (1 + |s|) rather than a clamp: a faint slope keeps nearly all of its
+     * gain while a hard edge eases towards white, so turning the gain up for
+     * the faint things does not turn every window frame into a solid bar.
+     *
+     * The steps are fractions of the frame (see frameStep), so the photograph
+     * is carved exactly like the preview.
+     */
+    fragment: HEADER + `const vec2 LIGHT = vec2(0.7071, 0.7071);
+
+void main() {
+  float fine = dot(sobelGrad(vUv, frameStep(1000.0)), LIGHT);
+  float broad = dot(sobelGrad(vUv, frameStep(260.0)), LIGHT);
+  float slope = fine * 1.6 + broad * 0.7;
+  float lit = 0.5 + 0.5 * slope / (1.0 + abs(slope));
+  gl_FragColor = vec4(present(vec3(lit), vUv), 1.0);
 }`
   },
   {

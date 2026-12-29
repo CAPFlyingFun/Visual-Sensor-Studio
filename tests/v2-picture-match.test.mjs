@@ -4,7 +4,7 @@ import {
   NO_MOVE, cornerTravel, matchPictures, moveToUv, thenMove
 } from '../.test-build/v2/vision/picture-match.js';
 import {
-  COMPARE_LEVELS, DEFAULT_COMPARE, MAX_COMPARE_BACK, backForLevel, compareNote, speedScaleNote
+  COMPARE_LEVELS, DEFAULT_COMPARE, MAX_COMPARE_BACK, backForFilter, backForLevel, blipNote, compareNote, speedScaleNote
 } from '../.test-build/v2/render/motion-compare.js';
 
 /*
@@ -110,4 +110,12 @@ test('Compare with: the last frame unless asked, and the note says how long ago 
   assert.match(compareNote('8', 0), /until measured/);
   assert.match(speedScaleNote(1, 384), /in 1\.6 s or faster/);
   assert.match(speedScaleNote(16, 384), /in 26 s or faster/);
+});
+
+test('Blip needs a frame between the two ends, so its shortest reach is two', () => {
+  assert.equal(backForFilter('1', true), 2);
+  assert.equal(backForFilter('1', false), 1);
+  assert.equal(backForFilter('16', true), 16);
+  assert.match(blipNote('1', 60), /within 2 frames, 0\.03 s\./);
+  assert.match(blipNote('8', 0), /at 30 fps, until measured/);
 });

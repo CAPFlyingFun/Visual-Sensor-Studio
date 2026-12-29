@@ -255,9 +255,9 @@ test('Milestone B: the GPU pipeline renders truthfully (fake device)',
         stage: document.getElementById('v2Stage').textContent
       }));
       // Built-ins first, then the starter lens a fresh device seeds, then Custom +.
-      assert.deepEqual(boot.filters.slice(0, 17),
-        ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'chrono',
-          'slitscan', 'edges', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify',
+      assert.deepEqual(boot.filters.slice(0, 20),
+        ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip', 'chrono',
+          'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify',
           'flow', 'background'],
         'the strip mirrors the FILTERS registry, in order');
       assert.deepEqual(boot.active, ['rgb'], 'RGB is the default filter');
@@ -3547,5 +3547,107 @@ test('the motion controls appear for motion filters only, and are remembered (fa
       assert.equal(await page.locator('#v2CompareRow .active').textContent(), '8 back');
       assert.equal(await page.locator('#v2SteadyPicture').getAttribute('aria-pressed'), 'true');
       await context.close();
+    });
+  });
+
+test('Blip marks what came and went, and nothing that stayed or crept (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        const lit = (data, x, y, w, h) => {
+          let sum = 0, n = 0;
+          for (let py = Math.ceil(y / 4); py < (y + h) / 4; py++) for (let px = Math.ceil(x / 4); px < (x + w) / 4; px++) {
+            const i = (py * size.width + px) * 4; if (Math.max(data[i], data[i + 1], data[i + 2]) > 135) sum++; n++;
+          }
+          return sum / n;
+        };
+        const SPOTS = [[90, 500], [350, 420], [610, 340]];
+        const run = (back, steady, thing, frames = 26) => {
+          renderer.setComparison(back, steady); renderer.forgetHistory();
+          // Trails in between, because a filter keeps its memory until another
+          // one takes the space, and the last run's marks are not this one's.
+          paint(0, 0); frame('trails', 30); renderer.forgetHistory();
+          let data;
+          for (let i = 0; i < frames; i++) {
+            const hx = steady ? 9 * Math.sin(i / 7) : 0, hy = steady ? 7 * Math.sin(i / 5) : 0;
+            paint(hx, hy, thing(i)); data = frame('blip', 30);
+          }
+          return data;
+        };
+        const box = (x, y) => ({ x, y, w: 70, h: 70, colour: '#ff2a2a' });
+        const out = {};
+        // Left, middle, right, in three frames.
+        const crossing = (i) => (i >= 12 && i <= 14 ? box(...SPOTS[i - 12]) : null);
+        for (const [name, back, steady] of [['still', 2, false], ['long', 8, false], ['hand', 4, true]]) {
+          const data = run(back, steady, crossing);
+          out[name] = { marks: SPOTS.map(([x, y]) => lit(data, x + 12, y + 12, 46, 46)), rest: lit(data, 20, 640, 720, 360) };
+        }
+        out.stays = lit(run(4, false, (i) => (i >= 12 ? box(350, 420) : null)), 300, 370, 180, 180);
+        out.leaves = lit(run(4, false, (i) => (i < 12 ? box(350, 420) : null)), 300, 370, 180, 180);
+        out.creeps = lit(run(4, false, (i) => box(200 + i * 3, 420)), 180, 400, 220, 110);
+        // The mark outlasts the visit, and then goes.
+        out.after1s = lit(run(2, false, crossing, 45), 362, 432, 46, 46);
+        out.after3s = lit(run(2, false, crossing, 105), 362, 432, 46, 46);
+        return out;
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      for (const name of ['still', 'long', 'hand']) {
+        for (const [i, mark] of result[name].marks.entries()) {
+          assert.ok(mark > 0.7, `${name}: spot ${i + 1} of 3 must be marked, got ${mark.toFixed(2)}`);
+        }
+        assert.ok(result[name].rest < 0.01, `${name}: the room is not a visitor, got ${result[name].rest.toFixed(3)}`);
+      }
+      assert.ok(result.stays < 0.01, `arrived and stayed: ${result.stays.toFixed(3)}`);
+      assert.ok(result.leaves < 0.01, `was there and left: ${result.leaves.toFixed(3)}`);
+      assert.ok(result.creeps < 0.01, `moving slowly: ${result.creeps.toFixed(3)}`);
+      assert.ok(result.after1s > 0.7, 'a second later the mark is still there to be seen');
+      assert.ok(result.after3s < 0.01, 'and three seconds later it is gone');
+      await page.close();
+    });
+  });
+
+test('Emboss carves edges the way the light falls, and Motion Emboss leaves a still room flat (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        const grey = (data, x, y) => data[(Math.round(y / 4) * size.width + Math.round(x / 4)) * 4];
+        const spread = (data) => {
+          let low = 255, high = 0;
+          for (let i = 0; i < data.length; i += 4) { low = Math.min(low, data[i]); high = Math.max(high, data[i]); }
+          return [low, high];
+        };
+        renderer.setComparison(1, false);
+        ctx.fillStyle = '#666'; ctx.fillRect(0, 0, 768, 1024);
+        ctx.fillStyle = '#6e6e6e'; ctx.fillRect(240, 320, 240, 240);
+        // At the source's own size, so that every edge has a pixel on it.
+        const full = { width: 768, height: 1024 };
+        renderer.uploadFrame(source); renderer.render('emboss', full, size, {});
+        const copy = document.createElement('canvas'); copy.width = 768; copy.height = 1024;
+        const cc = copy.getContext('2d'); cc.drawImage(canvas, 0, 0);
+        const row = [...cc.getImageData(0, 440, 768, 1).data].filter((_, i) => i % 4 === 0);
+        const still = [];
+        for (let i = 0; i < 8; i++) { paint(0, 0, { x: 200, y: 300, w: 160, h: 160 }); still.push(...spread(frame('motionemboss', 30))); }
+        renderer.forgetHistory();
+        renderer.setComparison(4, false);
+        let data;
+        for (let i = 0; i < 8; i++) { paint(0, 0, { x: 200 + i * 12, y: 300, w: 160, h: 160, colour: '#fff' }); data = frame('motionemboss', 30); }
+        return {
+          flat: row[100], left: Math.max(...row.slice(230, 250)), right: Math.min(...row.slice(470, 490)),
+          still, ahead: grey(data, 420, 380), behind: grey(data, 260, 380), away: grey(data, 600, 900)
+        };
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      assert.ok(Math.abs(result.flat - 128) <= 1, `a flat area is flat grey, got ${result.flat}`);
+      assert.ok(result.left > 142 && result.right < 114,
+        `eight levels of brightness still stand up, lit side ${result.left}, far side ${result.right}`);
+      assert.ok(result.still.every((v) => Math.abs(v - 128) <= 1), `a still room is flat grey, got ${result.still}`);
+      assert.ok(result.ahead > 170, `lighter where a light thing went, got ${result.ahead}`);
+      assert.ok(result.behind < 100, `darker where it left, got ${result.behind}`);
+      assert.ok(Math.abs(result.away - 128) <= 1, `and nothing elsewhere, got ${result.away}`);
+      await page.close();
     });
   });

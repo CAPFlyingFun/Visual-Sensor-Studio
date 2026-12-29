@@ -119,6 +119,8 @@ export class GlRenderer {
   /** This frame drawn soft at analysis size: Steady's "now", and next frame's history. */
   private softTexture: WebGLTexture | null = null;
   private alignedTexture: WebGLTexture | null = null;
+  /** The same for the frame halfway back, which only Blip reads. */
+  private alignedMiddle: WebGLTexture | null = null;
   private matchTexture: WebGLTexture | null = null;
   private steadyFramebuffer: WebGLFramebuffer | null = null;
   private softProgram: WebGLProgram | null = null;
@@ -241,6 +243,7 @@ export class GlRenderer {
     this.spareHistory = [];
     this.softTexture = null;
     this.alignedTexture = null;
+    this.alignedMiddle = null;
     this.matchTexture = null;
     this.steadyFramebuffer = null;
     this.softProgram = null;
@@ -394,7 +397,7 @@ export class GlRenderer {
    */
   private advanceState(
     filter: FilterDefinition, size: RenderTargetSize,
-    previous: WebGLTexture | null, fps: number
+    previous: WebGLTexture | null, middle: WebGLTexture | null, fps: number
   ): WebGLTexture | null {
     const gl = this.gl;
     if (!gl || !filter.state || size.width <= 0 || size.height <= 0) return null;
@@ -434,7 +437,8 @@ export class GlRenderer {
     // from is one too: two frames sampled two ways differ where nothing moved.
     gl.bindTexture(gl.TEXTURE_2D, this.measured ? this.softTexture : this.sourceTexture);
     gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 0);
-    this.bindPrevious(program, previous);
+    this.bindOlder(program, 'uPrevious', 2, previous);
+    if (filter.needsMiddle) this.bindOlder(program, 'uMiddle', 6, middle);
     gl.uniform1f(gl.getUniformLocation(program, 'uFps'), fps);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, read);
@@ -931,9 +935,9 @@ export class GlRenderer {
     this.advanceAverage(target, extras.frames ?? 1, extras.align);
     // A stateful filter advances its memory first, at the ANALYSIS size the
     // caller resolves — the display pass then reads it, whatever its own size.
-    const previous = this.prepareComparison(filter, stateSize ?? this.historySize);
+    const { previous, middle } = this.prepareComparison(filter, stateSize ?? this.historySize);
     const state = filter.state && stateSize
-      ? this.advanceState(filter, stateSize, previous, extras.fps ?? 0) : null;
+      ? this.advanceState(filter, stateSize, previous, middle, extras.fps ?? 0) : null;
 
     if (this.canvas.width !== target.width) this.canvas.width = target.width;
     if (this.canvas.height !== target.height) this.canvas.height = target.height;
@@ -948,7 +952,7 @@ export class GlRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.rampFor(filter));
     gl.uniform1i(gl.getUniformLocation(program, 'uRamp'), 1);
-    this.bindPrevious(program, previous);
+    this.bindOlder(program, 'uPrevious', 2, previous);
     gl.uniform1f(gl.getUniformLocation(program, 'uBack'), this.framesCompared);
     if (state) {
       gl.activeTexture(gl.TEXTURE3);
@@ -1131,31 +1135,38 @@ export class GlRenderer {
   get steadyReading(): SteadyReading { return this.reading; }
 
   /**
-   * uPrevious for this draw. With nothing to compare against it is this frame
-   * itself, which reads as "nothing changed": an unbound texture reads black,
-   * and black is "everything changed".
+   * An older frame for this draw. With nothing to compare against it is this
+   * frame itself, which reads as "nothing changed": an unbound texture reads
+   * black, and black is "everything changed".
    */
-  private bindPrevious(program: WebGLProgram, previous: WebGLTexture | null): void {
+  private bindOlder(
+    program: WebGLProgram, name: 'uPrevious' | 'uMiddle', unit: number, older: WebGLTexture | null
+  ): void {
     const gl = this.gl;
     if (!gl) return;
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, previous
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, older
       ?? (this.measured ? this.softTexture : this.sourceTexture));
-    gl.uniform1i(gl.getUniformLocation(program, 'uPrevious'), 2);
+    gl.uniform1i(gl.getUniformLocation(program, name), unit);
   }
 
-  /** The frame this one is compared against, lined up with it when Steady is on. */
+  /** The older frames this one is compared against, lined up with it when Steady is on. */
   private prepareComparison(
     filter: FilterDefinition, size: RenderTargetSize
-  ): WebGLTexture | null {
+  ): { previous: WebGLTexture | null; middle: WebGLTexture | null } {
     this.measured = null;
-    if (!filter.temporal) return null;
-    const old = this.history[Math.min(this.compareBack, this.history.length) - 1];
-    if (!this.steady || size.width <= 0 || size.height <= 0) return old?.texture ?? null;
+    if (!filter.temporal) return { previous: null, middle: null };
+    const reach = Math.min(this.compareBack, this.history.length);
+    const old = this.history[reach - 1];
+    // Halfway, and never the same frame as either end: until there are two to
+    // choose from there is no middle, and nothing to say about one.
+    const halfway = filter.needsMiddle && reach >= 2 ? this.history[(reach >> 1) - 1] : undefined;
+    const asKept = { previous: old?.texture ?? null, middle: halfway?.texture ?? null };
+    if (!this.steady || size.width <= 0 || size.height <= 0) return asKept;
 
     const started = performance.now();
     const small = this.measureFrame(size);
-    if (!small) return old?.texture ?? null;
+    if (!small) return asKept;
     const { luma, width, height } = small;
     // ONE SMALL STEP, then the long reach. Between neighbouring frames a hand
     // hardly moves, so the step is easy to measure; the steps added up say
@@ -1165,29 +1176,23 @@ export class GlRenderer {
     const stepMatch = newest?.luma ? matchPictures(luma, newest.luma, width, height, NO_MOVE) : null;
     const step = stepMatch && stepMatch.verdict !== 'lost' ? stepMatch.measured : null;
     this.measured = { luma, step };
-    let verdict: SteadyReading['verdict'] = 'waiting';
-    let move = NO_MOVE;
-    if (old) {
-      const back = this.framesCompared;
+    const locate = (back: number): { verdict: SteadyReading['verdict']; move: PictureMove } => {
+      const target = this.history[back - 1];
+      if (!target) return { verdict: 'waiting', move: NO_MOVE };
       let chain: PictureMove | null = step;
       for (let i = 0; chain && i < back - 1; i++) {
         const next = this.history[i].step;
         chain = next ? thenMove(chain, next) : null;
       }
       const match = back === 1 ? stepMatch
-        : old.luma ? matchPictures(luma, old.luma, width, height, chain ?? undefined) : null;
-      if (match && match.verdict !== 'lost') {
-        verdict = match.verdict;
-        move = match.move;
-      } else if (chain) {
-        // The long reach found nothing it could vouch for, but every small
-        // step was measured, so where they lead is still an answer.
-        verdict = 'matched';
-        move = chain;
-      } else {
-        verdict = 'lost';
-      }
-    }
+        : target.luma ? matchPictures(luma, target.luma, width, height, chain ?? undefined) : null;
+      if (match && match.verdict !== 'lost') return { verdict: match.verdict, move: match.move };
+      // The long reach found nothing it could vouch for, but every small step
+      // was measured, so where they lead is still an answer.
+      return chain ? { verdict: 'matched', move: chain } : { verdict: 'lost', move: NO_MOVE };
+    };
+    const { verdict, move } = locate(reach);
+    const midway = halfway ? locate(reach >> 1) : null;
     const spent = performance.now() - started;
     const held = this.reading.milliseconds;
     this.reading = {
@@ -1195,8 +1200,20 @@ export class GlRenderer {
       travel: cornerTravel(move, width, height) * size.width / width,
       milliseconds: held > 0 ? held + (spent - held) * 0.1 : spent
     };
-    if (!old || verdict !== 'matched') return old?.texture ?? null;
-    return this.lineUp(old.texture, move, width, height, size) ?? old.texture;
+    const placed = (
+      frame: HistoryFrame | undefined, at: PictureMove, found: string, into: WebGLTexture | null
+    ): WebGLTexture | null => {
+      if (!frame) return null;
+      return found === 'matched'
+        ? this.lineUp(frame.texture, at, width, height, size, into) ?? frame.texture : frame.texture;
+    };
+    if (midway && !this.alignedMiddle) {
+      this.alignedMiddle = this.emptyTexture(this.gl!, size.width, size.height);
+    }
+    return {
+      previous: placed(old, move, verdict, this.alignedTexture),
+      middle: midway ? placed(halfway, midway.move, midway.verdict, this.alignedMiddle) : null
+    };
   }
 
   /** Draw this frame soft at analysis size, and read its brightness back small. */
@@ -1218,6 +1235,8 @@ export class GlRenderer {
       if (this.matchTexture) gl.deleteTexture(this.matchTexture);
       if (this.softTexture) gl.deleteTexture(this.softTexture);
       if (this.alignedTexture) gl.deleteTexture(this.alignedTexture);
+      if (this.alignedMiddle) gl.deleteTexture(this.alignedMiddle);
+      this.alignedMiddle = null;
       this.matchTexture = this.emptyTexture(gl, width, height);
       this.softTexture = this.emptyTexture(gl, size.width, size.height);
       this.alignedTexture = this.emptyTexture(gl, size.width, size.height);
@@ -1249,16 +1268,16 @@ export class GlRenderer {
 
   /** The old frame redrawn where the new one is. */
   private lineUp(
-    old: WebGLTexture, move: PictureMove, width: number, height: number, size: RenderTargetSize
+    old: WebGLTexture, move: PictureMove, width: number, height: number, size: RenderTargetSize,
+    into: WebGLTexture | null
   ): WebGLTexture | null {
     const gl = this.gl;
-    if (!gl || !this.alignedTexture || !this.softTexture) return null;
+    if (!gl || !into || !this.softTexture) return null;
     this.warpProgram ??= this.buildProgram(VERTEX_OFFSCREEN, WARP_FRAGMENT);
     const program = this.warpProgram;
     if (!program) return null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.steadyFramebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
-      this.alignedTexture, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, into, 0);
     gl.viewport(0, 0, size.width, size.height);
     gl.useProgram(program);
     gl.enableVertexAttribArray(0);
@@ -1274,7 +1293,7 @@ export class GlRenderer {
     gl.uniform1f(gl.getUniformLocation(program, 'uAspect'), size.width / size.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return this.alignedTexture;
+    return into;
   }
 
   private emptyTexture(gl: WebGLRenderingContext, width: number, height: number): WebGLTexture {

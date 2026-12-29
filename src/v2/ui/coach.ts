@@ -76,9 +76,13 @@ export function tipFor(filter: FilterDefinition | null): CoachTip | null {
       id: 'temporal',
       title: `${filter.name}: it measures movement`,
       steps: [
-        'A still scene reads dark — that is the filter working, not a black screen.',
-        'Wave a hand through the view, or move the camera slowly.',
-        'Stills are declined for these; video is what they are for.'
+        filter.id === 'motionemboss'
+          ? 'A still scene is flat grey — that is the filter working, not a blank screen.'
+          : 'A still scene reads dark — that is the filter working, not a black screen.',
+        filter.id === 'blip'
+          ? 'Flick something quickly through the view: a finger, a tossed sock. Moving it slowly marks nothing.'
+          : 'Wave a hand through the view.',
+        'Holding the phone? Turn on Steady, so your own movement is not what it measures.'
       ]
     };
   }
