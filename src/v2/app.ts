@@ -387,9 +387,10 @@ function measureCensuses(
 
 /** Compare with and Steady, handed to the renderer as the active filter reads them. */
 function setComparison(): void {
-  const { activeFilter, compareWith, steady, detail, piling } = readState();
+  const { activeFilter, compareWith, steady, detail, piling, ghostBlock } = readState();
   renderer.setDetail(detail);
   renderer.setPiling(piling);
+  renderer.setGhostBlock(ghostBlock);
   renderer.setComparison(
     backForFilter(compareWith, filterById(activeFilter)?.needsMiddle === true), steady);
 }
@@ -1629,6 +1630,12 @@ function buildMotionPanel(): void {
   });
   byId('v2GhostPile').addEventListener('click', () => {
     updateState({ piling: !readState().piling });
+    renderMotionPanel();
+  });
+  byId('v2GhostSize').addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-block]');
+    if (!button) return;
+    updateState({ ghostBlock: Number(button.dataset.block) });
     renderMotionPanel();
   });
   byId('v2MotionDetail').addEventListener('click', () => {
@@ -3594,6 +3601,12 @@ function renderMotionPanel(): void {
     : filter?.remembers ? 'Since you remembered'
       : filter?.needsShapes ? 'Following' : 'Learned background';
   byId('v2GhostRow').hidden = !filter?.remembers;
+  byId('v2GhostSize').hidden = !filter?.remembers;
+  for (const button of byId('v2GhostSize').querySelectorAll<HTMLButtonElement>('[data-block]')) {
+    const on = Number(button.dataset.block) === readState().ghostBlock;
+    button.classList.toggle('active', on);
+    button.setAttribute('aria-pressed', String(on));
+  }
   byId('v2GhostPile').classList.toggle('active', readState().piling);
   byId('v2GhostPile').setAttribute('aria-pressed', String(readState().piling));
   if (compareWith !== renderedCompareId) {

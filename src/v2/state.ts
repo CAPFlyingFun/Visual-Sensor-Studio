@@ -187,6 +187,8 @@ export interface V2State {
    * Not remembered between visits, since what it collected is not either.
    */
   piling: boolean;
+  /** Ghost: spot size in motion-grid squares, 0 for whole shapes. */
+  ghostBlock: number;
   /**
    * GYRO ALIGNMENT: whether frame averaging is steadied by the phone's own
    * orientation. Its own switch rather than a level on the averaging ladder,
@@ -281,6 +283,7 @@ const state: V2State = {
   steady: false,
   detail: false,
   piling: false,
+  ghostBlock: 1,
   align: false,
   motionStatus: 'off',
   autoShot: false,

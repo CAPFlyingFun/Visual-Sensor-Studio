@@ -251,6 +251,14 @@ picture, see-through and red, over the empty place. **Keep adding** leaves a
 faint copy of each thing that passes, one every time it has gone its own length,
 until the switch is turned off or Remember is tapped.
 
+**1×1 to 8×8** is how big a spot is judged at once, in squares of the motion
+grid (768 across the short side of the picture, so 1×1 is a little coarser than
+a camera pixel, and 8×8 makes blocks 96 across). Small spots give true edges;
+big ones ignore specks. **Shapes** fills each thing in whole. The size decides
+only what is coloured and how strongly. Red or green always comes from the shape,
+because one spot on its own is only different. Yellow means it changed but the
+two could not be told apart.
+
 Telling added from missing is a judgement, not a measurement. A changed spot is
 only different; which way round it is comes from three hints: whether the outline
 is in the picture now or only in the memory, which of the two colours matches

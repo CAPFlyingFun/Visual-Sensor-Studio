@@ -3818,6 +3818,26 @@ test('Ghost shows what was added and what is missing, in a drifting hand and oth
         out.dimmed = play(40, () => thing(140, 300), 0.18);
         renderer.remember();
         out.again = play(20, () => thing(140, 300));
+        // The thing with a hole the room shows through: by the pixel the hole
+        // stays room, as whole shapes it is filled in.
+        const holed = (block) => {
+          renderer.setGhostBlock(block); renderer.startOver(); n = 0;
+          let data, hx, hy;
+          for (let k = 0; k < 30; k++, n++) {
+            [hx, hy] = hand(n); paint(hx, hy, null);
+            if (k > 8) {
+              ctx.fillStyle = '#30e0e0';
+              for (const [x, y, w, h] of [[300, 400, 200, 60], [300, 540, 200, 60], [300, 400, 70, 200], [430, 400, 70, 200]]) ctx.fillRect(x - hx, y - hy, w, h);
+            }
+            data = frame('ghost', 30, 90000 + block * 9000 + n * 33.3);
+          }
+          return { hole: tint(data, 385 - hx, 475 - hy, 30, 50).green, body: tint(data, 310 - hx, 410 - hy, 50, 180).green };
+        };
+        // A red thing that came must not look like a thing that went.
+        renderer.setGhostBlock(1); renderer.startOver(); n = 0;
+        out.redCame = play(30, (k) => k > 8 ? { x: 140, y: 300, w: 150, h: 150, colour: '#d03028' } : null).is;
+        out.pixel = holed(1); out.block = holed(8); out.whole = holed(0);
+        renderer.setGhostBlock(1);
         // One walks across and out. With the switch on, some of it is left behind.
         renderer.setPiling(true); renderer.remember();
         play(8, () => null);
@@ -3839,6 +3859,12 @@ test('Ghost shows what was added and what is missing, in a drifting hand and oth
       }
       assert.ok(Math.abs(dimmed.reading.balance[0] - 0.82) < 0.05, `the light was followed, got ${dimmed.reading.balance}`);
       assert.deepEqual([again.reading.added, again.reading.missing], [0, 0], 'Remember starts from now');
+      assert.ok(result.redCame.green > result.redCame.red, `a red thing that came is still green, got ${JSON.stringify(result.redCame)}`);
+      for (const [name, r] of Object.entries({ pixel: result.pixel, block: result.block, whole: result.whole })) {
+        assert.ok(r.body > 40, `${name}: the thing shows, got ${r.body.toFixed(0)}`);
+      }
+      assert.ok(result.pixel.hole < 5, `by the pixel, what did not change is not coloured, got ${result.pixel.hole.toFixed(0)}`);
+      assert.ok(result.whole.hole > 15, `as shapes it is filled, got ${result.whole.hole.toFixed(0)}`);
       assert.ok(left.is.green > 12, `Keep adding leaves it behind, got ${left.is.green.toFixed(0)}`);
       assert.ok(cleared.is.green < 3, `and switching it off clears it, got ${cleared.is.green.toFixed(0)}`);
       await page.close();
@@ -3874,6 +3900,9 @@ test('Steady shows without Compare with where there is no older frame to choose 
       assert.equal(await page.locator('#v2GhostRow').isVisible(), true, 'Ghost has its own two buttons');
       await page.click('#v2GhostRemember');
       assert.match(await page.locator('#v2CompareNote').textContent(), /Remembered/);
+      assert.equal(await page.locator('#v2GhostSize .active').textContent(), '1×1');
+      await page.click('#v2GhostSize [data-block="8"]');
+      assert.equal(await page.locator('#v2GhostSize .active').textContent(), '8×8');
       await page.click('#v2GhostPile');
       assert.equal(await page.locator('#v2GhostPile').getAttribute('aria-pressed'), 'true');
       assert.deepEqual(await controls('trails'), { compare: true, steady: true, failed: false });

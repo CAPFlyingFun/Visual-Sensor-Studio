@@ -43,7 +43,7 @@ const PLAINLY_THERE = 40;
 const MOST_BALANCE = 2.2;
 
 export interface GhostReading {
-  /** Per cell. Red: added. Green: missing. Blue: inside one, holes filled. Alpha: in or beside. */
+  /** Per cell. Red: added. Green: missing. Both: one or the other. Blue: inside one, holes filled. Alpha: in or beside. */
   texels: Uint8Array;
   /** The same for things to be added to the pile this frame, or null when there are none. */
   stamp: Uint8Array | null;
@@ -57,6 +57,8 @@ export interface GhostReading {
   elsewhere: boolean;
 }
 
+/** Leaning less than this either way, a cell is marked as both: it cannot tell. */
+const UNSURE = 0.5;
 /** With this much of the picture different it is some other scene, and nothing can be said. */
 const ANOTHER_SCENE = 0.65;
 /** A thing smaller than this is not counted, or left on the pile. */
@@ -253,6 +255,8 @@ export function tellApart(
   const order = pieces.map((_, id) => id)
     .sort((a, b) => Math.abs(pieces[b].lean) * pieces[b].cells.length - Math.abs(pieces[a].lean) * pieces[a].cells.length);
   const kind = new Int8Array(pieces.length);
+  /** How much was said for the kind it came to, neighbours included, a cell. */
+  const surety = new Float32Array(pieces.length);
   for (let round = 0; round < 6; round++) {
     let settled = true;
     for (const id of order) {
@@ -264,6 +268,7 @@ export function tellApart(
         const alike = more < AN_EDGE || less < more * 0.4 ? 1 : less > AN_EDGE && less > more * 0.6 ? -1 : 0;
         says += alike * kind[other] * shared * NEIGHBOURS_SAY;
       }
+      surety[id] = Math.abs(says) / cells.length;
       const is = says >= 0 ? 1 : -1;
       if (is !== kind[id]) { kind[id] = is; settled = false; }
     }
@@ -271,7 +276,7 @@ export function tellApart(
   }
   const out = new Float32Array(count);
   for (let id = 0; id < pieces.length; id++) {
-    const says = kind[id] * (0.3 + Math.min(0.7, Math.abs(pieces[id].lean)));
+    const says = kind[id] * (0.3 + Math.min(0.7, surety[id]));
     for (const i of pieces[id].cells) out[i] = says;
   }
   return out;
@@ -423,6 +428,7 @@ export class GhostKeeper {
       for (let i = 0; i < count; i++) {
         if (!shown.has(labels[i])) continue;
         texels[i * 4 + channel] = 255;
+        if (patches[i] && Math.abs(this.leaning![i]) < UNSURE) texels[i * 4 + 1 - channel] = 255;
         texels[i * 4 + 2] = 255;
         texels[i * 4 + 3] = 255;
       }

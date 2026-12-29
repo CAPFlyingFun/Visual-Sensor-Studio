@@ -1393,10 +1393,11 @@ uniform sampler2D uFrame;
 uniform sampler2D uState;
 uniform sampler2D uStamp;
 uniform sampler2D uPile;
+uniform float uWhole;
 void main() {
   vec4 cell = texture2D(uStamp, vUv);
   float fine = smoothstep(0.35, 0.65, texture2D(uState, vUv).a) * smoothstep(0.4, 0.6, cell.a);
-  float here = max(fine, smoothstep(0.5, 0.65, cell.b));
+  float here = max(fine, smoothstep(0.5, 0.65, cell.b) * uWhole);
   gl_FragColor = mix(texture2D(uPile, vUv), vec4(texture2D(uFrame, vUv).rgb, 1.0), here);
 }`;
 
@@ -1645,7 +1646,7 @@ void main() {
   },
   {
     id: 'ghost',
-    note: 'Remembers the scene as it is, then shows what has changed since. Green is something added. Red is something missing, seen through as it used to be. Tap Remember to start again from now.',
+    note: 'Remembers the scene as it is, then shows what has changed since. Green is something added. Red is something missing, seen through as it used to be. Yellow changed, but it cannot tell which. Tap Remember to start again from now.',
     name: 'Ghost',
     family: 'time',
     temporal: false,
@@ -1660,33 +1661,71 @@ void main() {
      * picture rather than a measurement: the memory still has it. So a missing
      * thing is not a red patch but the thing itself, faint, over the empty place.
      */
+    /*
+     * EACH SPOT DECIDES WHETHER IT SHOWS, AND THE SHAPE ONLY WHICH COLOUR.
+     * Joshua, 2026-12-29: "looks weird, maybe because it's by shape not pixels?"
+     * One spot cannot tell added from missing, both are just different, so that
+     * is still asked of the shape. uBlock is how many motion-grid squares wide a
+     * spot is; 0 fills whole shapes, as 0.117.0 always did.
+     */
     fragment: HEADER + `uniform sampler2D uShapes;
 uniform sampler2D uPile;
 uniform float uPiled;
+uniform float uBlock;
+uniform vec2 uSquares;
+uniform vec3 uBalance;
 void main() {
   vec3 scene = texture2D(uFrame, vUv).rgb;
   float y = luma(scene);
   vec2 at = placed(vUv);
   float there = known(vUv);
-  vec4 memory = texture2D(uState, at);
-  vec4 cell = texture2D(uShapes, at);
-  float fine = smoothstep(0.3, 0.6, memory.a) * smoothstep(0.4, 0.6, cell.a);
-  float lit = max(fine, smoothstep(0.5, 0.65, cell.b)) * there;
+  vec3 memory = texture2D(uState, at).rgb;
+  vec2 where = at;
+  float lit = 0.0;
+  if (uBlock > 0.5) {
+    vec2 block = uBlock / uSquares;
+    vec2 corner = floor(at / block) * block;
+    where = corner + block * 0.5;
+    float changed = 0.0;
+    float gap = 0.0;
+    for (int j = 0; j < 4; j++) {
+      for (int i = 0; i < 4; i++) {
+        vec2 spot = corner + (vec2(float(i), float(j)) + 0.5) * 0.25 * block;
+        vec4 then = texture2D(uState, spot);
+        vec3 far = abs(texture2D(uFrame, vUv + spot - at).rgb - then.rgb * uBalance);
+        changed += then.a;
+        gap += max(far.r, max(far.g, far.b)) * then.a;
+      }
+    }
+    // A big change is strong and a small one faint.
+    lit = smoothstep(0.2, 0.6, changed / 16.0)
+      * mix(0.35, 1.0, smoothstep(0.04, 0.3, gap / max(changed, 0.01)));
+  } else {
+    vec4 cell = texture2D(uShapes, at);
+    float fine = smoothstep(0.3, 0.6, texture2D(uState, at).a) * smoothstep(0.4, 0.6, cell.a);
+    lit = max(fine, smoothstep(0.5, 0.65, cell.b));
+  }
+  lit *= there;
+  vec4 cell = texture2D(uShapes, where);
 
-  vec3 color = vec3(y) * 0.34;
+  vec3 color = vec3(y) * 0.36;
   if (uPiled > 0.5) {
     vec4 pile = texture2D(uPile, at);
     vec3 pale = mix(pile.rgb / max(pile.a, 0.01), vec3(0.35, 1.0, 0.6) * (0.2 + luma(pile.rgb)), 0.35);
     color = mix(color, pale, pile.a * there * 0.6);
   }
-  vec3 added = mix(scene, vec3(0.25, 1.0, 0.45) * (0.3 + y), 0.3);
-  // Its own colours still show under the red, and dark and light are pulled
-  // apart, or a cat comes out as a flat red shape of a cat.
-  float was = luma(memory.rgb);
+  // Its own colours show through, but muted: left whole, a red shirt that came
+  // would look missing, and a green cup that went would look added.
+  float was = luma(memory);
+  vec3 added = mix(mix(scene, vec3(y), 0.6), vec3(0.25, 1.0, 0.45) * (0.3 + y), 0.45);
   vec3 red = vec3(1.0, 0.2, 0.18) * (0.16 + 0.95 * smoothstep(0.05, 0.95, was));
-  vec3 missing = mix(vec3(y) * 0.34, mix(memory.rgb, red, 0.62), 0.8);
-  color = mix(color, added, lit * smoothstep(0.3, 0.7, cell.r));
-  color = mix(color, missing, lit * smoothstep(0.3, 0.7, cell.g));
+  vec3 missing = mix(vec3(y) * 0.36, mix(mix(memory, vec3(was), 0.6), red, 0.6), 0.8);
+  // Both marks at once is the shape saying it cannot tell. No mark is a change
+  // too small or too brief to be a thing.
+  vec3 unsure = mix(scene, vec3(1.0, 0.82, 0.2) * (0.25 + y), 0.4);
+  float sure = smoothstep(0.05, 0.35, abs(cell.r - cell.g));
+  vec3 kind = mix(unsure, cell.r >= cell.g ? added : missing, sure);
+  color = mix(color, kind, lit * mix(uBlock > 0.5 ? 0.45 : 0.0, 1.0, smoothstep(0.2, 0.6, max(cell.r, cell.g))));
   gl_FragColor = vec4(present(color, vUv), 1.0);
 }`
   },

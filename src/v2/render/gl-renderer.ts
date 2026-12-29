@@ -196,6 +196,8 @@ export class GlRenderer {
   private readonly ghostKeeper = new GhostKeeper();
   private ghosts: GhostReading | null = null;
   private piling = false;
+  /** Ghost: how many motion-grid squares wide a spot is. 0 for whole shapes. */
+  private ghostBlock = 1;
   /** Things left where they passed: [shown, spare], and whether there are any. */
   private pileTextures: [WebGLTexture, WebGLTexture] | null = null;
   private stampTexture: WebGLTexture | null = null;
@@ -1082,6 +1084,9 @@ export class GlRenderer {
       gl.bindTexture(gl.TEXTURE_2D, pile ?? this.sourceTexture);
       gl.uniform1i(gl.getUniformLocation(program, 'uPile'), 6);
       gl.uniform1f(gl.getUniformLocation(program, 'uPiled'), pile ? 1 : 0);
+      gl.uniform1f(gl.getUniformLocation(program, 'uBlock'), this.ghostBlock);
+      gl.uniform2f(gl.getUniformLocation(program, 'uSquares'), Math.max(1, stateSize?.width ?? 1), Math.max(1, stateSize?.height ?? 1));
+      gl.uniform3fv(gl.getUniformLocation(program, 'uBalance'), this.ghosts?.balance ?? [1, 1, 1]);
     }
     // Where the learned room is under this frame; the same spot for everyone else.
     const held = filter.learnsBackground && this.steady && this.anchor ? this.anchor.move : NO_MOVE;
@@ -1345,6 +1350,9 @@ export class GlRenderer {
     if (!on) this.piled = false;
     this.piling = on;
   }
+
+  /** Ghost: how big a spot has to be judged at once. 0 fills whole shapes. */
+  setGhostBlock(squares: number): void { this.ghostBlock = squares; }
 
   /** What Ghost has found, or null when it is not running or has lost its place. */
   get ghostReading(): GhostReading | null { return this.ghosts; }
@@ -1866,6 +1874,7 @@ export class GlRenderer {
     bind('uState', 6, state);
     bind('uStamp', 7, this.stampTexture);
     bind('uPile', 1, shown);
+    gl.uniform1f(gl.getUniformLocation(program, 'uWhole'), this.ghostBlock === 0 ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.pileTextures = [spare, shown];
