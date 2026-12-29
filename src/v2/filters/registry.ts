@@ -470,7 +470,8 @@ const HEADER = SHADER_HEADER;
  * The Speed state pass, exported so a custom lens bound to the speed channel
  * runs the SAME estimator (Rule 4) rather than a second one.
  */
-export const SPEED_STATE = HEADER + `void main() {
+export const SPEED_STATE = HEADER + `uniform float uFps;
+void main() {
   float now = luma(texture2D(uFrame, vUv).rgb);
   float before = luma(texture2D(uPrevious, vUv).rgb);
   float dx = luma(texture2D(uFrame, vUv + uTexel * vec2(1.0, 0.0)).rgb)
@@ -480,8 +481,13 @@ export const SPEED_STATE = HEADER + `void main() {
   float grad = length(vec2(dx, dy)) * 0.5;
   float dt = abs(now - before);
   float flow = dt * smoothstep(0.01, 0.05, dt) / (grad + 0.02);
-  float target = clamp(flow / 8.0, 0.0, 1.0);
-  float s = mix(texture2D(uState, vUv).r, target, 0.35);
+  // THE SAME MOVEMENT READS THE SAME AT ANY FRAME RATE. Twice the frames means
+  // half the travel between them, so the travel is stated as it would be at
+  // 30, and the easing covers the same stretch of time rather than the same
+  // number of frames. At 30 both are exactly what they always were.
+  float rate = (uFps > 1.0 ? uFps : 30.0) / 30.0;
+  float target = clamp(flow * rate / 8.0, 0.0, 1.0);
+  float s = mix(texture2D(uState, vUv).r, target, 1.0 - pow(0.65, 1.0 / rate));
   gl_FragColor = vec4(s, s, s, 1.0);
 }`;
 
@@ -597,6 +603,58 @@ uniform sampler2D uFrame;
 uniform float uAmplify;
 void main() { gl_FragColor = vec4(texture2D(uFrame, vUv).rgb * uAmplify, 1.0); }`;
 
+/**
+ * STEADY'S TWO PASSES (vision/picture-match.ts does the measuring).
+ *
+ * SOFT draws the camera frame at analysis size by averaging everything under
+ * each pixel. The ordinary history copy takes one sample instead, which is
+ * fine while the phone is still: the same grain is picked both times and
+ * cancels. Moved by a fraction of a pixel it picks DIFFERENT grain, so grass
+ * and gravel would light up however well the frames were lined up.
+ *
+ * WARP lays the old frame where the new one is. Past its edge there is no old
+ * picture, so the new one is used there and that strip reads as no change:
+ * the honest answer, since nothing is known about it.
+ *
+ * highp, because at mediump a position in the picture is only good to about a
+ * fifth of an analysis pixel, which is the size of the thing being corrected.
+ */
+const POSITION_PRECISION = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+`;
+
+export const SOFT_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform vec2 uTexel;
+void main() {
+  vec3 sum = vec3(0.0);
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      vec2 at = (vec2(float(x), float(y)) - 1.5) * 0.25;
+      sum += texture2D(uFrame, vUv + at * uTexel).rgb;
+    }
+  }
+  gl_FragColor = vec4(sum / 16.0, 1.0);
+}`;
+
+export const WARP_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform sampler2D uPrevious;
+// (scale, turn, shift across, shift down) and the picture's width / height.
+uniform vec4 uMove;
+uniform float uAspect;
+void main() {
+  vec2 c = vUv - 0.5;
+  vec2 src = vUv + uMove.zw + vec2(
+    uMove.x * c.x - uMove.y * c.y / uAspect,
+    uMove.y * c.x * uAspect + uMove.x * c.y);
+  float inside = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
+  gl_FragColor = vec4(mix(texture2D(uFrame, vUv).rgb, texture2D(uPrevious, src).rgb, inside), 1.0);
+}`;
+
 export const AVERAGE_FRAGMENT = `precision mediump float;
 varying vec2 vUv;
 uniform sampler2D uFrame;
@@ -637,9 +695,14 @@ void main() {
   // The same noise floor Speed uses, so "moved" means one thing in this app.
   float moved = step(0.02, abs(now - before));
   float dt = 1.0 / max(uFps, 1.0);
-  float previous = texture2D(uState, vUv).r;
-  float next = moved > 0.5 ? 0.0 : min(1.0, previous + dt / 6.0);
-  gl_FragColor = vec4(next, next, next, 1.0);
+  // KEPT IN TWO PARTS, whole steps in red and the fraction in green. A frame
+  // is less than one and a half of the 255 steps a channel can hold, so in one
+  // channel the fraction was rounded off every frame and time ran at the
+  // wrong speed: slow at 30 fps, fast at 60.
+  vec4 held = texture2D(uState, vUv);
+  float fine = held.g + dt * 255.0 / 6.0;
+  float next = min(1.0, held.r + floor(fine) / 255.0);
+  gl_FragColor = moved > 0.5 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(next, fract(fine), 0.0, 1.0);
 }`;
 
 /**
@@ -979,7 +1042,7 @@ void main() {
   },
   {
     id: 'speed',
-    note: 'Motion along the brightness gradient (normal flow), smoothed over frames — texels per frame at ANALYSIS resolution, not a velocity.',
+    note: 'How fast each edge is moving across the picture, brighter for faster. It reads edges, not whole objects, at ANALYSIS resolution, and it is speed across the PICTURE: something far away looks slower.',
     name: 'Speed',
     family: 'motion',
     temporal: true,
@@ -991,7 +1054,9 @@ void main() {
     // it is not full optical flow and not a velocity in metres. A noise
     // floor on the temporal difference keeps flat, static regions dark, and
     // an exponential average over frames (0.35 per frame) steadies it.
-    // Full scale = 8 texels/frame — display tuning, not a measurement.
+    // Full scale = 8 texels between the two compared frames, at 30 fps — display
+    // tuning, not a measurement. Corrected for the delivered rate, so 60 fps
+    // reads the same; reaching further back lowers it (render/motion-compare.ts).
     state: SPEED_STATE,
     fragment: HEADER + `void main() {
   float s = texture2D(uState, vUv).r;

@@ -187,10 +187,11 @@ float ch_chromaEdge(vec2 uv) {
   return abs(now - background) * 255.0;
 }`;
     case 'speed':
-      // The Speed state holds normal flow / 8 (texels per frame at analysis
-      // size); widths per second = texels/frame × fps / analysis width.
+      // The Speed state holds normal flow / 8, already stated as it would be at
+      // 30 fps, over uBack frames; widths per second = that × 30 / frames
+      // compared / analysis width.
       return `float ch_speed(vec2 uv) {
-  return texture2D(uState, uv).r * 8.0 * uFps / max(uAnalysisWidth, 1.0);
+  return texture2D(uState, uv).r * 8.0 * 30.0 / max(uBack, 1.0) / max(uAnalysisWidth, 1.0);
 }`;
     default:
       return `float ch_${id}(vec2 uv) { return 0.0; }`;
@@ -702,7 +703,7 @@ export function compileLens(lens: CustomLens): FilterDefinition {
   }[output];
 
   const fragment = SHADER_HEADER
-    + (channels.has('speed') ? 'uniform float uFps;\nuniform float uAnalysisWidth;\n' : '')
+    + (channels.has('speed') ? 'uniform float uBack;\nuniform float uAnalysisWidth;\n' : '')
     + (needsHsv ? `vec3 rgb2hsv(vec3 c) {
   vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
   vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));

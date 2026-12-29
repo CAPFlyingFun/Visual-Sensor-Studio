@@ -1,0 +1,76 @@
+/**
+ * COMPARE WITH — how far back a motion filter looks for the frame it compares
+ * against. One registry (Rule 5), one owner (Rule 1).
+ *
+ * Joshua, 2026-12-29: "you should be able to adjust like how after it updates
+ * per second or compares like every other frame".
+ *
+ * Every motion filter subtracts an older frame from this one. The older frame
+ * was always the last one, and in a thirtieth of a second a slow thing barely
+ * moves: a cat walking towards the phone changes less than the sensor's own
+ * flicker, so there is nothing there to find however good the filter is.
+ * Reaching further back lets the movement add up first.
+ *
+ * THE PICTURE STILL UPDATES ON EVERY CAMERA FRAME. This is how far apart the
+ * two compared frames are, not how often the screen refreshes; slowing the
+ * refresh would lose the fast things and gain nothing for the slow ones.
+ *
+ * WHAT IT COSTS. Something fast is in two different places in the two frames,
+ * so it shows twice: where it was and where it is.
+ */
+
+import { NOMINAL_FPS } from './frame-average.js';
+
+export interface CompareLevel {
+  id: string;
+  /** For the chip. */
+  label: string;
+  /** Frames between the two that are compared. */
+  back: number;
+  note: string;
+}
+
+export const COMPARE_LEVELS: readonly CompareLevel[] = [
+  { id: '1', label: 'Last frame', back: 1, note: 'Best for fast things.' },
+  { id: '2', label: '2 back', back: 2, note: 'Every other frame.' },
+  { id: '4', label: '4 back', back: 4, note: 'Good for walking pace.' },
+  { id: '8', label: '8 back', back: 8, note: 'Brings out slow things. Fast ones start to show twice.' },
+  { id: '16', label: '16 back', back: 16, note: 'For very slow things. Fast ones show twice.' }
+];
+
+export const DEFAULT_COMPARE = '1';
+
+/** The most frames the renderer is ever asked to keep. */
+export const MAX_COMPARE_BACK = Math.max(...COMPARE_LEVELS.map((level) => level.back));
+
+export function compareById(id: string): CompareLevel | undefined {
+  return COMPARE_LEVELS.find((level) => level.id === id);
+}
+
+export function backForLevel(id: string): number {
+  return compareById(id)?.back ?? 1;
+}
+
+/** The gap in time, from the rate the camera is measured to deliver. */
+export function compareNote(id: string, deliveredFps: number): string {
+  const level = compareById(id);
+  if (!level) return '';
+  const measured = deliveredFps > 1;
+  const seconds = level.back / (measured ? deliveredFps : NOMINAL_FPS);
+  return `Compares with ${seconds.toFixed(2)} s ago${measured ? '' : ' (at 30 fps, until measured)'}. ${level.note}`;
+}
+
+/** What Speed calls full brightness: this many analysis pixels between the two frames, at 30 fps. */
+export const SPEED_FULL_SCALE = 8;
+
+/**
+ * Speed's brightest colour in words: how long something that fast would take
+ * to cross the picture. Reaching further back lowers it, which is how a slow
+ * thing gets a colour at all, so the scale has to be said out loud.
+ */
+export function speedScaleNote(back: number, analysisWidth: number): string {
+  if (!(back > 0) || !(analysisWidth > 0)) return '';
+  const pixelsPerSecond = SPEED_FULL_SCALE * NOMINAL_FPS / back;
+  const seconds = analysisWidth / pixelsPerSecond;
+  return `Brightest colour: crossing the picture in ${seconds < 10 ? seconds.toFixed(1) : seconds.toFixed(0)} s or faster.`;
+}

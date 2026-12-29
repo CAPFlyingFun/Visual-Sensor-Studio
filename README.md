@@ -149,6 +149,33 @@ Speeds are in **analysis-frame pixels per second** and stay that way.
 Converting to m/s or mph needs distance to the subject and the lens's angular
 scale, neither of which this app has.
 
+## Compare with, and Steady
+
+Difference, Motion, Speed, Trails and Flow all subtract an older frame from the
+newest one. Two controls under the filter strip decide what they can see. They
+appear only for filters that read an older frame.
+
+**Compare with** picks the older frame: the last one, or 2, 4, 8 or 16 back. A
+slow thing hardly changes in a thirtieth of a second, so a longer gap lets the
+movement add up before it is measured. The picture still updates on every
+camera frame. Something fast shows twice at a long gap, because it is in two
+different places in the two frames.
+
+**Steady** lines the older frame up with the newest before they are compared, so
+a hand moving the phone does not light up the whole room. It works from the
+picture itself: sideways, up and down, tilt, and nearer or further. It needs no
+motion permission. The note underneath says how far it moved the picture and how
+long that took.
+
+What Steady cannot do: something filling most of the picture is taken for the
+picture; a blank wall or a fast swing gives it nothing to match, and it says so
+and compares the frames as they came; and when the phone moves sideways, near
+and far things shift by different amounts, which one movement cannot undo.
+
+Speed is corrected for the frame rate the camera delivers, so the same movement
+reads the same at 30 and 60 fps. Its brightest colour means something slower as
+the gap gets longer, and the note says what.
+
 ## Frame rate and resolution share one set of modes
 
 A camera does not have independent frame-rate and resolution dials. It has a

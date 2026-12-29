@@ -17,6 +17,7 @@ import type { FrameGeometryState } from './camera/geometry.js';
 import { ASSUMED_ENVELOPE, type EncoderEnvelope } from './capture/encoder-envelope.js';
 import { DEFAULT_STREAM_TIER } from './camera/stream-tiers.js';
 import { DEFAULT_FRAME_AVERAGE } from './render/frame-average.js';
+import { DEFAULT_COMPARE } from './render/motion-compare.js';
 
 export interface FrameSize {
   width: number;
@@ -166,6 +167,17 @@ export interface V2State {
    */
   frameAverage: string;
   /**
+   * COMPARE WITH: how far back every motion filter looks, by level id;
+   * render/motion-compare.ts defines them. One owner for all of them, so two
+   * motion filters side by side are looking at the same stretch of time.
+   */
+  compareWith: string;
+  /**
+   * STEADY: line the older frame up with the new one before a motion filter
+   * compares them, so a hand that moves does not light up the whole room.
+   */
+  steady: boolean;
+  /**
    * GYRO ALIGNMENT: whether frame averaging is steadied by the phone's own
    * orientation. Its own switch rather than a level on the averaging ladder,
    * because it needs a motion permission and can therefore be REFUSED — a
@@ -255,6 +267,8 @@ const state: V2State = {
   peaking: 'off',
   exposureShown: false,
   frameAverage: DEFAULT_FRAME_AVERAGE,
+  compareWith: DEFAULT_COMPARE,
+  steady: false,
   align: false,
   motionStatus: 'off',
   autoShot: false,

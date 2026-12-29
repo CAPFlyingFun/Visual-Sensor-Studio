@@ -14,11 +14,16 @@
  */
 
 import {
-  AVERAGE_FRAGMENT, FILTERS, NIGHT_RECOVERY_FRAGMENT, SMOOTH_FRAGMENT, SHARP_FRAGMENT, filterById, ironbowLut,
+  AVERAGE_FRAGMENT, FILTERS, NIGHT_RECOVERY_FRAGMENT, SMOOTH_FRAGMENT, SHARP_FRAGMENT,
+  SOFT_FRAGMENT, WARP_FRAGMENT, filterById, ironbowLut,
   type FilterDefinition
 } from '../filters/registry.js';
 import { frameAverageWeight as emaWeight } from './frame-average.js';
+import { MAX_COMPARE_BACK } from './motion-compare.js';
 import { normaliseEnhancement, type Enhancement } from './enhancement.js';
+import {
+  MATCH_SHORT_SIDE, NO_MOVE, cornerTravel, matchPictures, moveToUv, thenMove, type PictureMove
+} from '../vision/picture-match.js';
 
 const VERTEX = `attribute vec2 aPosition;
 varying vec2 vUv;
@@ -72,12 +77,56 @@ export interface RenderTargetSize {
   height: number;
 }
 
+/** One kept frame, and what Steady measured of it while it was the new one. */
+interface HistoryFrame {
+  texture: WebGLTexture;
+  /** Its brightness, small, for matching against later frames. Null: not measured. */
+  luma: Float32Array | null;
+  /** Where the frame BEFORE it sits under it. Null: unknown, so the chain stops here. */
+  step: PictureMove | null;
+}
+
+/** What Steady did to the frame just drawn, for the readout. */
+export interface SteadyReading {
+  /**
+   * waiting  no older frame to line up with yet.
+   * still    the frames already lined up.
+   * matched  the hand's movement was found and cancelled.
+   * lost     it could not be found, so the frames are compared as they came.
+   */
+  verdict: 'waiting' | 'still' | 'matched' | 'lost';
+  /** How far the old frame was moved at its furthest corner, in analysis pixels. */
+  travel: number;
+  /** Time spent measuring, smoothed, in milliseconds. */
+  milliseconds: number;
+}
+
 export class GlRenderer {
   private gl: WebGLRenderingContext | null = null;
   private programs = new Map<string, WebGLProgram>();
   private frameTexture: WebGLTexture | null = null;
   private rampTexture: WebGLTexture | null = null;
-  private historyTexture: WebGLTexture | null = null;
+  /**
+   * THE FRAMES A MOTION FILTER CAN COMPARE AGAINST, newest first, so entry
+   * N-1 is the frame N back. As many are kept as are asked for and no more:
+   * one is what it always was, sixteen at analysis size is about 12 MB.
+   */
+  private history: HistoryFrame[] = [];
+  /** Textures from forgotten frames, kept to be written into again. */
+  private spareHistory: WebGLTexture[] = [];
+  private compareBack = 1;
+  private steady = false;
+  /** This frame drawn soft at analysis size: Steady's "now", and next frame's history. */
+  private softTexture: WebGLTexture | null = null;
+  private alignedTexture: WebGLTexture | null = null;
+  private matchTexture: WebGLTexture | null = null;
+  private steadyFramebuffer: WebGLFramebuffer | null = null;
+  private softProgram: WebGLProgram | null = null;
+  private warpProgram: WebGLProgram | null = null;
+  private steadySize = { width: 0, height: 0 };
+  /** What Steady measured of the frame being drawn; null when it did not run for it. */
+  private measured: { luma: Float32Array; step: PictureMove | null } | null = null;
+  private reading: SteadyReading = { verdict: 'waiting', travel: 0, milliseconds: 0 };
   private historyFramebuffer: WebGLFramebuffer | null = null;
   private historySize = { width: 0, height: 0 };
   /**
@@ -188,7 +237,16 @@ export class GlRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, ironbowLut());
     // History and state belong to the old context; forget them so restore
     // reallocates.
-    this.historyTexture = null;
+    this.history = [];
+    this.spareHistory = [];
+    this.softTexture = null;
+    this.alignedTexture = null;
+    this.matchTexture = null;
+    this.steadyFramebuffer = null;
+    this.softProgram = null;
+    this.warpProgram = null;
+    this.steadySize = { width: 0, height: 0 };
+    this.measured = null;
     this.historyFramebuffer = null;
     this.historySize = { width: 0, height: 0 };
     this.stateTextures = null;
@@ -334,7 +392,10 @@ export class GlRenderer {
    * write the new state. Returns the texture the display pass should
    * sample as uState. A different filter than last time starts from zero.
    */
-  private advanceState(filter: FilterDefinition, size: RenderTargetSize): WebGLTexture | null {
+  private advanceState(
+    filter: FilterDefinition, size: RenderTargetSize,
+    previous: WebGLTexture | null, fps: number
+  ): WebGLTexture | null {
     const gl = this.gl;
     if (!gl || !filter.state || size.width <= 0 || size.height <= 0) return null;
     const program = this.program(filter, 'state');
@@ -369,13 +430,12 @@ export class GlRenderer {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
+    // Steadied, "now" is the soft copy, because the old frame it is subtracted
+    // from is one too: two frames sampled two ways differ where nothing moved.
+    gl.bindTexture(gl.TEXTURE_2D, this.measured ? this.softTexture : this.sourceTexture);
     gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 0);
-    if (this.historyTexture) {
-      gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_2D, this.historyTexture);
-      gl.uniform1i(gl.getUniformLocation(program, 'uPrevious'), 2);
-    }
+    this.bindPrevious(program, previous);
+    gl.uniform1f(gl.getUniformLocation(program, 'uFps'), fps);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, read);
     gl.uniform1i(gl.getUniformLocation(program, 'uState'), 3);
@@ -871,7 +931,9 @@ export class GlRenderer {
     this.advanceAverage(target, extras.frames ?? 1, extras.align);
     // A stateful filter advances its memory first, at the ANALYSIS size the
     // caller resolves — the display pass then reads it, whatever its own size.
-    const state = filter.state && stateSize ? this.advanceState(filter, stateSize) : null;
+    const previous = this.prepareComparison(filter, stateSize ?? this.historySize);
+    const state = filter.state && stateSize
+      ? this.advanceState(filter, stateSize, previous, extras.fps ?? 0) : null;
 
     if (this.canvas.width !== target.width) this.canvas.width = target.width;
     if (this.canvas.height !== target.height) this.canvas.height = target.height;
@@ -886,11 +948,8 @@ export class GlRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.rampFor(filter));
     gl.uniform1i(gl.getUniformLocation(program, 'uRamp'), 1);
-    if (this.historyTexture) {
-      gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_2D, this.historyTexture);
-      gl.uniform1i(gl.getUniformLocation(program, 'uPrevious'), 2);
-    }
+    this.bindPrevious(program, previous);
+    gl.uniform1f(gl.getUniformLocation(program, 'uBack'), this.framesCompared);
     if (state) {
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, state);
@@ -1032,6 +1091,210 @@ export class GlRenderer {
   }
 
   /**
+   * How far back motion filters compare, and whether the old frame is lined up
+   * with the new one first. Set before render(); render/motion-compare.ts owns
+   * the choices and vision/picture-match.ts the lining up.
+   */
+  setComparison(back: number, steady: boolean): void {
+    const wanted = Math.min(MAX_COMPARE_BACK, Math.max(1, Math.round(back)));
+    // Soft and plain copies of a frame are not comparable with each other, so
+    // the frames kept one way are no use the other way.
+    if (steady !== this.steady) this.forgetHistory();
+    this.compareBack = wanted;
+    this.steady = steady;
+    const gl = this.gl;
+    while (this.history.length > wanted) this.spareHistory.push(this.history.pop()!.texture);
+    while (gl && this.history.length + this.spareHistory.length > wanted) {
+      const extra = this.spareHistory.pop();
+      if (!extra) break;
+      gl.deleteTexture(extra);
+    }
+  }
+
+  /**
+   * Drop the kept frames: the next one is not a continuation of them. With one
+   * frame kept a stale one was a single wrong flash; with sixteen it would be
+   * half a second of comparing against a different camera.
+   */
+  forgetHistory(): void {
+    for (const frame of this.history) this.spareHistory.push(frame.texture);
+    this.history = [];
+    this.measured = null;
+    this.reading = { verdict: 'waiting', travel: 0, milliseconds: this.reading.milliseconds };
+  }
+
+  /** Frames back the last comparison really reached: fewer than asked while they fill up. */
+  get framesCompared(): number {
+    return Math.max(1, Math.min(this.compareBack, this.history.length));
+  }
+
+  get steadyReading(): SteadyReading { return this.reading; }
+
+  /**
+   * uPrevious for this draw. With nothing to compare against it is this frame
+   * itself, which reads as "nothing changed": an unbound texture reads black,
+   * and black is "everything changed".
+   */
+  private bindPrevious(program: WebGLProgram, previous: WebGLTexture | null): void {
+    const gl = this.gl;
+    if (!gl) return;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, previous
+      ?? (this.measured ? this.softTexture : this.sourceTexture));
+    gl.uniform1i(gl.getUniformLocation(program, 'uPrevious'), 2);
+  }
+
+  /** The frame this one is compared against, lined up with it when Steady is on. */
+  private prepareComparison(
+    filter: FilterDefinition, size: RenderTargetSize
+  ): WebGLTexture | null {
+    this.measured = null;
+    if (!filter.temporal) return null;
+    const old = this.history[Math.min(this.compareBack, this.history.length) - 1];
+    if (!this.steady || size.width <= 0 || size.height <= 0) return old?.texture ?? null;
+
+    const started = performance.now();
+    const small = this.measureFrame(size);
+    if (!small) return old?.texture ?? null;
+    const { luma, width, height } = small;
+    // ONE SMALL STEP, then the long reach. Between neighbouring frames a hand
+    // hardly moves, so the step is easy to measure; the steps added up say
+    // where the frame sixteen back should be, and that is the starting point
+    // for measuring it properly.
+    const newest = this.history[0];
+    const stepMatch = newest?.luma ? matchPictures(luma, newest.luma, width, height, NO_MOVE) : null;
+    const step = stepMatch && stepMatch.verdict !== 'lost' ? stepMatch.measured : null;
+    this.measured = { luma, step };
+    let verdict: SteadyReading['verdict'] = 'waiting';
+    let move = NO_MOVE;
+    if (old) {
+      const back = this.framesCompared;
+      let chain: PictureMove | null = step;
+      for (let i = 0; chain && i < back - 1; i++) {
+        const next = this.history[i].step;
+        chain = next ? thenMove(chain, next) : null;
+      }
+      const match = back === 1 ? stepMatch
+        : old.luma ? matchPictures(luma, old.luma, width, height, chain ?? undefined) : null;
+      if (match && match.verdict !== 'lost') {
+        verdict = match.verdict;
+        move = match.move;
+      } else if (chain) {
+        // The long reach found nothing it could vouch for, but every small
+        // step was measured, so where they lead is still an answer.
+        verdict = 'matched';
+        move = chain;
+      } else {
+        verdict = 'lost';
+      }
+    }
+    const spent = performance.now() - started;
+    const held = this.reading.milliseconds;
+    this.reading = {
+      verdict,
+      travel: cornerTravel(move, width, height) * size.width / width,
+      milliseconds: held > 0 ? held + (spent - held) * 0.1 : spent
+    };
+    if (!old || verdict !== 'matched') return old?.texture ?? null;
+    return this.lineUp(old.texture, move, width, height, size) ?? old.texture;
+  }
+
+  /** Draw this frame soft at analysis size, and read its brightness back small. */
+  private measureFrame(
+    size: RenderTargetSize
+  ): { luma: Float32Array; width: number; height: number } | null {
+    const gl = this.gl;
+    if (!gl) return null;
+    this.softProgram ??= this.buildProgram(VERTEX_OFFSCREEN, SOFT_FRAGMENT);
+    const program = this.softProgram;
+    if (!program) return null;
+    const share = MATCH_SHORT_SIDE / Math.min(size.width, size.height);
+    const width = Math.max(1, Math.round(size.width * share));
+    const height = Math.max(1, Math.round(size.height * share));
+    gl.activeTexture(gl.TEXTURE5);
+    this.steadyFramebuffer ??= gl.createFramebuffer();
+    if (this.steadySize.width !== size.width || this.steadySize.height !== size.height) {
+      this.steadySize = { width: size.width, height: size.height };
+      if (this.matchTexture) gl.deleteTexture(this.matchTexture);
+      if (this.softTexture) gl.deleteTexture(this.softTexture);
+      if (this.alignedTexture) gl.deleteTexture(this.alignedTexture);
+      this.matchTexture = this.emptyTexture(gl, width, height);
+      this.softTexture = this.emptyTexture(gl, size.width, size.height);
+      this.alignedTexture = this.emptyTexture(gl, size.width, size.height);
+    }
+    this.softTexture ??= this.emptyTexture(gl, size.width, size.height);
+    const draw = (from: WebGLTexture | null, to: WebGLTexture, w: number, h: number): void => {
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, to, 0);
+      gl.viewport(0, 0, w, h);
+      gl.bindTexture(gl.TEXTURE_2D, from);
+      gl.uniform2f(gl.getUniformLocation(program, 'uTexel'), 1 / w, 1 / h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.steadyFramebuffer);
+    gl.useProgram(program);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 5);
+    draw(this.sourceTexture, this.softTexture, size.width, size.height);
+    draw(this.softTexture, this.matchTexture!, width, height);
+    const bytes = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const luma = new Float32Array(width * height);
+    for (let i = 0; i < luma.length; i++) {
+      luma[i] = (bytes[i * 4] * 0.2126 + bytes[i * 4 + 1] * 0.7152 + bytes[i * 4 + 2] * 0.0722) / 255;
+    }
+    return { luma, width, height };
+  }
+
+  /** The old frame redrawn where the new one is. */
+  private lineUp(
+    old: WebGLTexture, move: PictureMove, width: number, height: number, size: RenderTargetSize
+  ): WebGLTexture | null {
+    const gl = this.gl;
+    if (!gl || !this.alignedTexture || !this.softTexture) return null;
+    this.warpProgram ??= this.buildProgram(VERTEX_OFFSCREEN, WARP_FRAGMENT);
+    const program = this.warpProgram;
+    if (!program) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.steadyFramebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
+      this.alignedTexture, 0);
+    gl.viewport(0, 0, size.width, size.height);
+    gl.useProgram(program);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.softTexture);
+    gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 5);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, old);
+    gl.uniform1i(gl.getUniformLocation(program, 'uPrevious'), 6);
+    const [scale, turn, across, down] = moveToUv(move, width, height);
+    gl.uniform4f(gl.getUniformLocation(program, 'uMove'), scale, turn, across, down);
+    gl.uniform1f(gl.getUniformLocation(program, 'uAspect'), size.width / size.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return this.alignedTexture;
+  }
+
+  private emptyTexture(gl: WebGLRenderingContext, width: number, height: number): WebGLTexture {
+    const texture = this.makeTexture(gl);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    return texture;
+  }
+
+  /**
+   * A texture to keep the newest frame in: a spare one, else the oldest kept
+   * when the list is full, else a new one.
+   */
+  private historySlot(gl: WebGLRenderingContext, size: RenderTargetSize): WebGLTexture {
+    while (this.history.length >= this.compareBack) {
+      this.spareHistory.push(this.history.pop()!.texture);
+    }
+    return this.spareHistory.pop() ?? this.emptyTexture(gl, size.width, size.height);
+  }
+
+  /**
    * Store the CURRENT uploaded frame as the next frame's uPrevious, at the
    * BOUNDED size the caller resolves (the ANALYSIS geometry) — never at the
    * stream's own size: a 12 MP history texture is exactly the memory
@@ -1050,18 +1313,28 @@ export class GlRenderer {
     const program = this.program(rgb, 'copy');
     if (!program) return false;
 
-    if (!this.historyTexture) this.historyTexture = this.makeTexture(gl);
     if (!this.historyFramebuffer) this.historyFramebuffer = gl.createFramebuffer();
     if (this.historySize.width !== size.width || this.historySize.height !== size.height) {
       this.historySize = { width: size.width, height: size.height };
-      gl.bindTexture(gl.TEXTURE_2D, this.historyTexture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size.width, size.height, 0,
-        gl.RGBA, gl.UNSIGNED_BYTE, null);
+      // Frames of another size are frames of another shape of picture.
+      this.history = this.history.filter((frame) => { gl.deleteTexture(frame.texture); return false; });
+      for (const texture of this.spareHistory) gl.deleteTexture(texture);
+      this.spareHistory = [];
+    }
+    gl.activeTexture(gl.TEXTURE5);
+    const kept = this.historySlot(gl, size);
+    if (this.measured && this.softTexture
+      && this.steadySize.width === size.width && this.steadySize.height === size.height) {
+      // Steady already drew this frame at this size, so that copy IS the
+      // history, and the slot becomes the next frame's soft copy.
+      this.history.unshift({ texture: this.softTexture, ...this.measured });
+      this.softTexture = kept;
+      this.measured = null;
+      return true;
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.historyFramebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
-      this.historyTexture, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, kept, 0);
     gl.viewport(0, 0, size.width, size.height);
     gl.useProgram(program);
     gl.enableVertexAttribArray(0);
@@ -1071,6 +1344,7 @@ export class GlRenderer {
     gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.history.unshift({ texture: kept, luma: null, step: null });
     return true;
   }
 }

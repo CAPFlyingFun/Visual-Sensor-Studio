@@ -867,7 +867,10 @@ test('lens channels: temporal ones decline stills, speed reuses the Speed state,
   assert.equal(speed.temporal, true);
   assert.ok(speed.state, 'a speed lens runs the same Speed state pass');
   assert.equal(speed.state, filterById('speed').state, 'ONE speed estimator (Rule 4)');
-  assert.match(speed.fragment, /uFps/, 'widths per second need the delivered rate');
+  // The state is already stated per 1/30 s, so the RATE is spent there; what
+  // the lens still needs is how many frames the movement was measured over.
+  assert.match(speed.state.slice(SHADER_HEADER.length), /uFps/, 'widths per second need the delivered rate');
+  assert.match(speed.fragment, /uBack/, 'and the number of frames compared');
   assert.match(speed.fragment, /uAnalysisWidth/);
   const lit = compileLens(sanitiseLens({ ...base, id: 'l', brightness: { channel: 'change', low: 0, high: 40, gamma: 1 } }));
   assert.equal(lit.supportsPhoto, true);
@@ -1494,8 +1497,12 @@ test('averaging changes the picture every pass sees, not any one filter', () => 
   // Comparing an averaged present against a raw past would read as motion
   // everywhere, and that is exactly the bug three separate bindings invite.
   assert.match(renderer, /private get sourceTexture\(\)/);
-  assert.equal((renderer.match(/gl\.bindTexture\(gl\.TEXTURE_2D, this\.sourceTexture\)/g) ?? []).length, 3,
-    'display, state and history all read the same picture');
+  assert.equal((renderer.match(/gl\.bindTexture\(gl\.TEXTURE_2D, this\.sourceTexture\)/g) ?? []).length, 2,
+    'display and history read the same picture');
+  assert.match(renderer, /gl\.bindTexture\(gl\.TEXTURE_2D, this\.measured \? this\.softTexture : this\.sourceTexture\);/,
+    'and so does the state pass, as itself or as the soft copy Steady made');
+  assert.match(renderer, /draw\(this\.sourceTexture, this\.softTexture, size\.width, size\.height\)/,
+    'and the soft copy is a copy of that same picture');
   // The average pass is offscreen: flipping here would average each frame
   // against a mirror of the one before it.
   assert.match(renderer, /this\.buildProgram\(VERTEX_OFFSCREEN, AVERAGE_FRAGMENT\)/);

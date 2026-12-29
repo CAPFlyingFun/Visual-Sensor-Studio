@@ -3330,3 +3330,222 @@ test('every camera is a button, and the row marks the one that really opened (fa
       await page.close();
     }, ['--use-fake-device-for-media-stream=device-count=3']);
   });
+
+/*
+ * COMPARE WITH, STEADY AND THE RATE, through the real shaders. `grab` reads the
+ * filter's own 0..1 value back out of the ramp it was painted with.
+ */
+const MOTION_LAB = `
+  const { GlRenderer } = await import('/app/v2/render/gl-renderer.js');
+  const { ironbowLut, setCustomFilters, AGE_STATE, SHADER_HEADER } = await import('/app/v2/filters/registry.js');
+  const size = { width: 192, height: 256 };
+  const canvas = document.createElement('canvas');
+  const renderer = new GlRenderer(canvas);
+  if (renderer.unavailableReason) return { unavailable: renderer.unavailableReason };
+  const lut = ironbowLut();
+  const source = document.createElement('canvas');
+  source.width = 768; source.height = 1024;
+  Object.defineProperty(source, 'videoWidth', { value: 768 });
+  Object.defineProperty(source, 'videoHeight', { value: 1024 });
+  const ctx = source.getContext('2d');
+  let seed = 5;
+  const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const room = document.createElement('canvas');
+  room.width = 900; room.height = 1160;
+  const rc = room.getContext('2d');
+  rc.fillStyle = '#777'; rc.fillRect(0, 0, 900, 1160);
+  for (let i = 0; i < 260; i++) {
+    const g = 40 + random() * 170 | 0;
+    rc.fillStyle = 'rgb(' + g + ',' + g + ',' + g + ')';
+    rc.fillRect(random() * 900, random() * 1160, 20 + random() * 90, 20 + random() * 90);
+  }
+  /** The room seen from a hand at (hx, hy), with an optional thing in it. */
+  const paint = (hx, hy, thing) => {
+    ctx.drawImage(room, -66 - hx, -68 - hy);
+    if (thing) { ctx.fillStyle = thing.colour ?? '#eee'; ctx.fillRect(thing.x - hx, thing.y - hy, thing.w, thing.h); }
+  };
+  const frame = (id, fps) => {
+    renderer.uploadFrame(source);
+    renderer.render(id, size, size, { fps });
+    const error = renderer.unavailableReason;
+    const copy = document.createElement('canvas');
+    copy.width = size.width; copy.height = size.height;
+    const c = copy.getContext('2d'); c.drawImage(canvas, 0, 0);
+    const data = c.getImageData(0, 0, size.width, size.height).data;
+    renderer.snapshotHistory(size);
+    if (error) throw new Error(error);
+    return data;
+  };
+  const near = new Map();
+  const value = (r, g, b) => {
+    const key = r * 65536 + g * 256 + b;
+    if (!near.has(key)) {
+      let best = 0, gap = Infinity;
+      for (let i = 0; i < 256; i++) {
+        const d = (lut[i * 4] - r) ** 2 + (lut[i * 4 + 1] - g) ** 2 + (lut[i * 4 + 2] - b) ** 2;
+        if (d < gap) { gap = d; best = i; }
+      }
+      near.set(key, best / 255);
+    }
+    return near.get(key);
+  };
+  /** Mean value inside a box given in source pixels. */
+  const grab = (data, x, y, w, h) => {
+    let sum = 0, n = 0;
+    for (let py = Math.ceil(y / 4); py < (y + h) / 4; py++) for (let px = Math.ceil(x / 4); px < (x + w) / 4; px++) {
+      const i = (py * size.width + px) * 4; sum += value(data[i], data[i + 1], data[i + 2]); n++;
+    }
+    return sum / n;
+  };
+`;
+
+test('Compare with reaches the frame it says, and fills up without a flash (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        // The bar is in the picture in frame 5 and no other. Difference shows
+        // it then, and again exactly when frame 5 is the one compared against.
+        const seen = {};
+        for (const back of [1, 4, 8]) {
+          renderer.forgetHistory();
+          renderer.setComparison(back, false);
+          seen[back] = [];
+          for (let i = 0; i < 16; i++) {
+            paint(0, 0, i === 5 ? { x: 300, y: 400, w: 160, h: 160 } : null);
+            if (grab(frame('difference', 30), 320, 420, 120, 120) > 0.2) seen[back].push(i);
+          }
+        }
+        // Coming back after a gap: what was kept is dropped, not compared.
+        renderer.setComparison(8, false);
+        for (let i = 0; i < 10; i++) { paint(0, 0); frame('difference', 30); }
+        renderer.forgetHistory();
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 768, 1024);
+        return { seen, afterGap: grab(frame('difference', 30), 40, 40, 680, 900) };
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      assert.deepEqual(result.seen, { 1: [5, 6], 4: [5, 9], 8: [5, 13] });
+      assert.ok(result.afterGap < 0.02, `a forgotten past reads as no change, got ${result.afterGap}`);
+      await page.close();
+    });
+  });
+
+test('Steady cancels the hand and leaves what moved on its own (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        const out = {};
+        for (const id of ['trails', 'speed', 'motion', 'flow', 'difference']) for (const steady of [false, true]) {
+          renderer.forgetHistory();
+          renderer.setComparison(8, steady);
+          let roomSum = 0, thingSum = 0, n = 0;
+          for (let i = 0; i < 30; i++) {
+            const hx = 14 * Math.sin(i / 7), hy = 10 * Math.sin(i / 5 + 1);
+            const y = 300 + i * 2;
+            paint(hx, hy, { x: 300, y, w: 150, h: 150, colour: '#fafafa' });
+            const data = frame(id, 30);
+            // Motion and Flow are not painted with the ramp, so they are drawn
+            // to prove they run and are not read back.
+            if (i < 18 || id === 'motion' || id === 'flow') continue;
+            thingSum += grab(data, 304 - hx, y - hy + 134, 142, 14);
+            roomSum += grab(data, 40, 600, 680, 380); n++;
+          }
+          out[id + (steady ? ' steady' : '')] = { room: roomSum / n, thing: thingSum / n };
+        }
+        return { out, reading: renderer.steadyReading };
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      for (const id of ['trails', 'speed']) {
+        const loose = result.out[id];
+        const held = result.out[`${id} steady`];
+        // Trails keeps the brightest moment of the last half second, so its
+        // room is the worst frame of many; Speed's is the usual one.
+        assert.ok(held.room < loose.room / (id === 'speed' ? 10 : 2.5),
+          `${id}: the room must go quiet, ${loose.room.toFixed(3)} -> ${held.room.toFixed(3)}`);
+        assert.ok(held.thing > loose.thing * 0.5 && held.thing > held.room * 5,
+          `${id}: the moving thing must stay, ${loose.thing.toFixed(3)} -> ${held.thing.toFixed(3)}`);
+      }
+      assert.equal(result.reading.verdict, 'matched');
+      assert.ok(result.reading.travel > 0.5, 'and it says how far it moved the picture');
+      await page.close();
+    });
+  });
+
+test('Speed reads the same at 30 and 60 fps, and "time since motion" counts real seconds (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        // A soft ramp sliding along: no hard edge, so no clipping anywhere.
+        const slide = (x) => {
+          const g = ctx.createLinearGradient(x, 0, x + 768, 0);
+          for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, i % 2 ? '#ddd' : '#333');
+          ctx.fillStyle = g; ctx.fillRect(0, 0, 768, 1024);
+        };
+        const speed = {};
+        for (const fps of [30, 60]) {
+          renderer.setComparison(1, false);
+          renderer.forgetHistory();
+          for (let i = 0; i < 6; i++) { slide(0); frame('rgb', fps); frame('speed', fps); }
+          let data;
+          for (let i = 0; i < fps * 0.6; i++) { slide(480 * i / fps); data = frame('speed', fps); }
+          speed[fps] = grab(data, 320, 200, 120, 600);
+        }
+        setCustomFilters([{ id: 'age-lab', name: 'age', family: 'motion', temporal: true, supportsPhoto: true,
+          supportsVideo: true, state: AGE_STATE, fragment: SHADER_HEADER +
+            'void main() { gl_FragColor = vec4(texture2D(uRamp, vec2(texture2D(uState, vUv).r, 0.5)).rgb, 1.0); }' }]);
+        paint(0, 0);
+        let age;
+        for (let i = 0; i < 60; i++) age = grab(frame('age-lab', 30), 100, 100, 400, 400);
+        return { speed, age };
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      const { speed, age } = result;
+      assert.ok(speed[30] > 0.05, `the slide must register, got ${speed[30]}`);
+      assert.ok(Math.abs(speed[60] / speed[30] - 1) < 0.2,
+        `the same movement at 30 and 60 fps: ${speed[30].toFixed(3)} and ${speed[60].toFixed(3)}`);
+      // Two seconds of a six-second window. It read FULL here until the state
+      // pass was told the frame rate.
+      assert.ok(Math.abs(age * 6 - 2) < 0.5, `two still seconds read as ${(age * 6).toFixed(1)}`);
+      await page.close();
+    });
+  });
+
+test('the motion controls appear for motion filters only, and are remembered (fake device)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const context = await browser.newContext({ viewport: { width: 430, height: 932 }, permissions: ['camera'] });
+      const page = await context.newPage();
+      await page.goto(`${base}/index.html`);
+      await page.waitForTimeout(300);
+      await page.click('#v2EnableCamera');
+      await page.waitForFunction(() =>
+        /\d+(\.\d+)? rendered fps/.test(document.getElementById('v2DiagPreview')?.textContent ?? ''),
+        null, { timeout: 8000 });
+      assert.equal(await page.locator('#v2MotionPanel').isVisible(), false, 'RGB compares nothing');
+      await page.click('#v2FilterStrip [data-filter="speed"]');
+      await page.waitForSelector('#v2MotionPanel:not([hidden])');
+      assert.deepEqual(await page.locator('#v2CompareRow button').allTextContents(),
+        ['Last frame', '2 back', '4 back', '8 back', '16 back']);
+      assert.equal(await page.locator('#v2CompareRow .active').textContent(), 'Last frame');
+      await page.click('#v2CompareRow [data-compare="8"]');
+      await page.click('#v2SteadyPicture');
+      await page.waitForFunction(() =>
+        /lined up|Cancelled|Could not/.test(document.getElementById('v2SteadyPictureNote').textContent), null, { timeout: 5000 });
+      assert.match(await page.locator('#v2CompareNote').textContent(), /Compares with \d\.\d\d s ago.*8|Compares with .*Brings out slow things.*Brightest colour/);
+      assert.equal(await page.locator('#v2Stage').textContent().then((t) => /failed/.test(t)), false);
+      await page.click('#v2FilterStrip [data-filter="rgb"]');
+      await page.waitForSelector('#v2MotionPanel', { state: 'hidden' });
+      await page.reload();
+      await page.waitForTimeout(500);
+      await page.click('#v2FilterStrip [data-filter="trails"]');
+      await page.waitForSelector('#v2MotionPanel:not([hidden])');
+      assert.equal(await page.locator('#v2CompareRow .active').textContent(), '8 back');
+      assert.equal(await page.locator('#v2SteadyPicture').getAttribute('aria-pressed'), 'true');
+      await context.close();
+    });
+  });

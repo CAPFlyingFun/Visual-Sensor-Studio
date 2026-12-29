@@ -579,6 +579,11 @@
     .review-actions button { min-height: 44px; }
     .legacy-edits { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; }
     .legacy-edits summary { padding: 12px 0; cursor: pointer; }
+    .motion-panel { margin-top: 10px; }
+    .motion-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin-bottom: 8px; font-size: 13px; }
+    .motion-row .btn { width: auto; min-height: 36px; padding: 0 14px; margin: 0; }
+    .motion-row .btn[aria-pressed="true"] { border-color: var(--blue); box-shadow: inset 0 0 0 1px rgba(67, 141, 255, .3); }
     .legacy-edits .zoom { margin-bottom: 8px; }
     .compare-original { touch-action: none; user-select: none; -webkit-user-select: none; }
     .compare-original[aria-pressed="true"] { border-color: var(--blue); background: #10203a; }
@@ -695,7 +700,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.112.0</span>
+      <span class="pill" id="v2Badge">v0.113.0</span>
     </span>
   </header>
 
@@ -874,6 +879,19 @@
           <div class="section-title"><h2>Filters &amp; Lenses</h2><span class="hint">Swipe &rarr; · one shader for preview and photo</span></div>
           <div class="filters" id="v2FilterStrip"></div>
           <p class="hint" id="v2FilterNote"></p>
+          <!-- Only for filters that compare this frame with an older one:
+               which older frame, and whether hand movement is cancelled
+               first. It travels into the viewer with the strip, because it
+               is set by watching the picture change. -->
+          <div class="motion-panel" id="v2MotionPanel" hidden>
+            <div class="motion-row">
+              <span>Compare with</span>
+              <button type="button" class="btn" id="v2SteadyPicture" aria-pressed="false">🤚 Steady</button>
+            </div>
+            <div class="zoom guides" id="v2CompareRow" aria-label="Compare with"></div>
+            <p class="hint" id="v2CompareNote"></p>
+            <p class="hint" id="v2SteadyPictureNote"></p>
+          </div>
           <!-- Shown when the chosen filter needs a step before it can show
                anything, with a switch to stop showing it. -->
           <div class="coach" id="v2Coach" hidden>

@@ -81,6 +81,9 @@ import {
   FRAME_AVERAGE_LEVELS, NOMINAL_FPS, conversionNote, frameAverageById, framesForLevel
 } from './render/frame-average.js';
 import {
+  COMPARE_LEVELS, backForLevel, compareById, compareNote, speedScaleNote
+} from './render/motion-compare.js';
+import {
   ZEBRA_LEVELS, PEAKING_LEVELS, peakingById, peakingThreshold, zebraById, zebraThreshold
 } from './render/overlays.js';
 import {
@@ -428,6 +431,7 @@ function renderPreview(now: number): void {
   // Stateful filters (Speed, Trails) advance their memory at the ANALYSIS
   // size — the same bounded size the frame history uses.
   const frames = framesForLevel(readState().frameAverage, readState().deliveredFps);
+  renderer.setComparison(backForLevel(readState().compareWith), readState().steady);
   if (renderer.render(activeFilter, target, resolved.analysis, {
     fps: readState().deliveredFps,
     histogram: { bins: histogram.bins, dominant: histogram.dominant, version: histogramVersion },
@@ -480,6 +484,10 @@ function renderPreview(now: number): void {
         width: resolved.analysis.width,
         height: resolved.analysis.height
       });
+    } else {
+      // Nothing is being kept, so what WAS kept is getting older by the frame.
+      // Choosing a motion filter later must not compare against it.
+      renderer.forgetHistory();
     }
   }
 }
@@ -677,6 +685,7 @@ async function startCamera(): Promise<void> {
 async function switchCamera(): Promise<void> {
   try {
     await camera.switchCamera();
+    renderer.forgetHistory();
   } catch (error) {
     setText('v2Stage', describeCameraError(error, isStandalone()));
   }
@@ -767,6 +776,7 @@ async function chooseCamera(chosen: ListedCamera): Promise<void> {
     // Nothing is awaited before this call: the tap that got here is what lets
     // the browser start a camera at all.
     await camera.selectDevice(chosen.id);
+    renderer.forgetHistory();
     startDeliveryMeter();
     const { devices } = await camera.videoInputs();
     const opened = runningCameraFrom(devices);
@@ -1482,6 +1492,8 @@ function renderTierRow(
 const GUIDE_STORE_KEY = 'vss.v2.guide.v1';
 const RETICLE_STORE_KEY = 'vss.v2.reticle.v1';
 const FRAME_AVERAGE_STORE_KEY = 'vss.v2.frameAverage.v1';
+const COMPARE_STORE_KEY = 'vss.v2.compareWith.v1';
+const STEADY_PICTURE_STORE_KEY = 'vss.v2.steadyPicture.v1';
 const ZEBRA_STORE_KEY = 'vss.v2.zebra.v1';
 const PEAKING_STORE_KEY = 'vss.v2.peaking.v1';
 
@@ -1552,6 +1564,33 @@ function buildFrameAverage(): void {
     });
     holder.appendChild(button);
   }
+}
+
+/**
+ * COMPARE WITH and STEADY, the two things that decide what a motion filter can
+ * see. Built from render/motion-compare.ts like every other row, and shown
+ * only for the filters that read an older frame.
+ */
+function buildMotionPanel(): void {
+  const holder = byId('v2CompareRow');
+  for (const level of COMPARE_LEVELS) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = level.label;
+    button.dataset.compare = level.id;
+    button.addEventListener('click', () => {
+      updateState({ compareWith: level.id });
+      remember(COMPARE_STORE_KEY, level.id);
+      renderMotionPanel();
+    });
+    holder.appendChild(button);
+  }
+  byId('v2SteadyPicture').addEventListener('click', () => {
+    const on = !readState().steady;
+    updateState({ steady: on });
+    remember(STEADY_PICTURE_STORE_KEY, on ? '1' : '0');
+    renderMotionPanel();
+  });
 }
 
 /* --- Night, first half: the gyro steadies the average -------------------- */
@@ -2804,6 +2843,7 @@ function drawImportFrame(): boolean {
   const { activeFilter } = readState();
   if (importRefusal(activeFilter, true)) return false;
   const resolved = resolveGeometry(size, geometryInputs());
+  renderer.setComparison(backForLevel(readState().compareWith), readState().steady);
   if (!renderer.uploadFrame(clip)
     || !renderer.render(activeFilter, size, resolved.analysis)) return false;
   // A temporal filter compares against the PREVIOUS frame, so the clip has to
@@ -2888,12 +2928,16 @@ function driveImport(): void {
 function startImportPlayback(): void {
   if (!importedClip || importPlaying) return;
   importPlaying = true;
+  // The frames kept so far are the camera's.
+  renderer.forgetHistory();
   byId('v2ImportPlay').textContent = '⏸ Pause';
   void importedClip.play().catch(() => { /* a refused play leaves it paused */ });
   driveImport();
 }
 
 function stopImportPlayback(): void {
+  // And from here the camera draws again, over frames that were the clip's.
+  if (importPlaying) renderer.forgetHistory();
   importPlaying = false;
   // Retire the loop explicitly. The generation bump covers a callback already
   // in flight; the cancels cover one merely pending.
@@ -3443,6 +3487,40 @@ function renderFrameAverage(): void {
   const conversion = conversionNote(id, deliveredFps);
   setText('v2AverageNote',
     `${frameAverageById(id)?.note ?? ''}${conversion ? ` ${conversion}` : ''}`);
+}
+
+/** What Steady is doing right now, from what it measured. */
+function steadyNote(on: boolean): string {
+  if (!on) return 'Holding the phone? Steady lines the older picture up with the new one first, so your hand does not hide slow things.';
+  const { verdict, travel, milliseconds } = renderer.steadyReading;
+  const cost = milliseconds > 0 ? ` · ${milliseconds.toFixed(0)} ms a frame` : '';
+  switch (verdict) {
+    case 'matched': return `Cancelled ${travel.toFixed(1)} px of hand movement${cost}.`;
+    case 'still': return `The picture is already lined up${cost}.`;
+    case 'lost': return 'Could not line the pictures up: moving too fast, a plain surface, '
+      + `or something filling the picture${cost}. Comparing them as they came.`;
+    default: return 'Waiting for an older frame.';
+  }
+}
+
+let renderedCompareId = '';
+function renderMotionPanel(): void {
+  const { activeFilter, compareWith, steady, deliveredFps, geometry } = readState();
+  const filter = filterById(activeFilter);
+  const shown = filter?.temporal === true;
+  byId('v2MotionPanel').hidden = !shown;
+  if (!shown) return;
+  if (compareWith !== renderedCompareId) {
+    renderedCompareId = compareWith;
+    for (const button of byId('v2CompareRow').querySelectorAll<HTMLButtonElement>('[data-compare]')) {
+      button.classList.toggle('active', button.dataset.compare === compareWith);
+    }
+  }
+  const scale = activeFilter === 'speed' && geometry
+    ? ` ${speedScaleNote(backForLevel(compareWith), geometry.analysis.width)}` : '';
+  setText('v2CompareNote', compareNote(compareWith, deliveredFps) + scale);
+  byId('v2SteadyPicture').setAttribute('aria-pressed', String(steady));
+  setText('v2SteadyPictureNote', steadyNote(steady));
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -4347,6 +4425,7 @@ const VIEWER_MOVES: ReadonlyArray<readonly [string, string]> = [
   ['v2StreamTiersTop', 'v2ViewerTop'],
   ['v2FilterStrip', 'v2ViewerWheel'],
   ['v2FilterNote', 'v2ViewerWheel'],
+  ['v2MotionPanel', 'v2ViewerWheel'],
   ['v2Coach', 'v2ViewerWheel'],
   ['v2LensActions', 'v2ViewerWheel'],
   ['v2PickerCard', 'v2ViewerSheet'],
@@ -4568,6 +4647,7 @@ function renderTextPanels(): void {
   renderCoach();
   renderDiagnostics();
   renderFrameAverage();
+  renderMotionPanel();
   renderAlignment();
   renderSteadyShutter();
   renderSteadyHud();
@@ -6810,6 +6890,7 @@ setText('v2Badge', `v${APP_VERSION}${isStandalone() ? ' · PWA' : ''}`);
 
 buildGuides();
 buildFrameAverage();
+buildMotionPanel();
 buildAlignment();
 buildSteadyShutter();
 buildNightTest();
@@ -6823,6 +6904,9 @@ try {
   updateState({ reticle: localStorage.getItem(RETICLE_STORE_KEY) === '1' });
   const averaging = localStorage.getItem(FRAME_AVERAGE_STORE_KEY);
   if (averaging && frameAverageById(averaging)) updateState({ frameAverage: averaging });
+  const compare = localStorage.getItem(COMPARE_STORE_KEY);
+  if (compare && compareById(compare)) updateState({ compareWith: compare });
+  updateState({ steady: localStorage.getItem(STEADY_PICTURE_STORE_KEY) === '1' });
   const stripes = localStorage.getItem(ZEBRA_STORE_KEY);
   if (stripes && zebraById(stripes)) updateState({ zebra: stripes });
   const peak = localStorage.getItem(PEAKING_STORE_KEY);
