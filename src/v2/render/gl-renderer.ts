@@ -15,11 +15,11 @@
 
 import {
   AVERAGE_FRAGMENT, FILTERS, NIGHT_RECOVERY_FRAGMENT, SMOOTH_FRAGMENT, SHARP_FRAGMENT,
-  CELLS_FRAGMENT, SOFT_FRAGMENT, WARP_FRAGMENT, filterById, ironbowLut,
+  CELLS_FRAGMENT, LIGHT_FRAGMENT, RANGE_FRAGMENT, SOFT_FRAGMENT, SPREAD_FRAGMENT, WARP_FRAGMENT, filterById, ironbowLut,
   type FilterDefinition
 } from '../filters/registry.js';
 import { frameAverageWeight as emaWeight } from './frame-average.js';
-import { MAX_COMPARE_BACK } from './motion-compare.js';
+import { MAX_COMPARE_BACK, gridScale } from './motion-compare.js';
 import { normaliseEnhancement, type Enhancement } from './enhancement.js';
 import {
   MATCH_SHORT_SIDE, NO_MOVE, cornerTravel, matchPictures, moveToUv, thenMove, undoMove,
@@ -121,6 +121,8 @@ interface Anchor {
 const REANCHOR_SHARE = 0.1;
 /** Frames in a row that may go unplaced before the room is given up and learned again. */
 const MISSES_ALLOWED = 12;
+/** The grid Keep Shape labels things on, by its short side. */
+const LABEL_SHORT_SIDE = 96;
 /** How often the anchor is refreshed from the learned room, in frames. */
 const ANCHOR_REFRESH = 10;
 
@@ -139,12 +141,20 @@ export class GlRenderer {
   private spareHistory: WebGLTexture[] = [];
   private compareBack = 1;
   private steady = false;
+  private detail = false;
+  /** Where Detail lights the picture up: [measured, spread], a quarter of the grid. */
+  private lightTextures: [WebGLTexture, WebGLTexture] | null = null;
+  private lightSize = { width: 0, height: 0 };
+  private lightFramebuffer: WebGLFramebuffer | null = null;
+  private lightProgram: WebGLProgram | null = null;
+  private spreadProgram: WebGLProgram | null = null;
   /** This frame drawn soft at analysis size: Steady's "now", and next frame's history. */
   private softTexture: WebGLTexture | null = null;
   private alignedTexture: WebGLTexture | null = null;
   /** The same for the frame halfway back, which only Blip reads. */
   private alignedMiddle: WebGLTexture | null = null;
   private matchTexture: WebGLTexture | null = null;
+  private labelTexture: WebGLTexture | null = null;
   private steadyFramebuffer: WebGLFramebuffer | null = null;
   private anchor: Anchor | null = null;
   /** This frame laid where the learned background is. */
@@ -158,6 +168,7 @@ export class GlRenderer {
   private tick = 0;
   private softProgram: WebGLProgram | null = null;
   private warpProgram: WebGLProgram | null = null;
+  private rangeProgram: WebGLProgram | null = null;
   private steadySize = { width: 0, height: 0 };
   /** What Steady measured of the frame being drawn; null when it did not run for it. */
   private measured: { luma: Float32Array; step: PictureMove | null } | null = null;
@@ -278,15 +289,22 @@ export class GlRenderer {
     this.alignedTexture = null;
     this.alignedMiddle = null;
     this.matchTexture = null;
+    this.labelTexture = null;
     this.steadyFramebuffer = null;
     this.anchor = null;
     this.anchoredTexture = null;
+    this.lightTextures = null;
+    this.lightSize = { width: 0, height: 0 };
+    this.lightFramebuffer = null;
+    this.lightProgram = null;
+    this.spreadProgram = null;
     this.cellsProgram = null;
     this.shapeTexture = null;
     this.shapes = null;
     this.shapeKeeper.reset();
     this.softProgram = null;
     this.warpProgram = null;
+    this.rangeProgram = null;
     this.steadySize = { width: 0, height: 0 };
     this.measured = null;
     this.historyFramebuffer = null;
@@ -480,6 +498,8 @@ export class GlRenderer {
       : this.measured ? this.softTexture : this.sourceTexture);
     gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 0);
     gl.uniform1f(gl.getUniformLocation(program, 'uAnchored'), anchored ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(program, 'uLinedUp'), this.measured && previous ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(program, 'uGrid'), gridScale(size));
     this.tick = (this.tick + 1) % 512;
     gl.uniform1f(gl.getUniformLocation(program, 'uTick'), this.tick);
     if (filter.needsShapes) this.bindShapes(program);
@@ -990,6 +1010,9 @@ export class GlRenderer {
     const state = filter.state && stateSize && anchored !== 'unplaced'
       ? this.advanceState(filter, stateSize, previous, middle, extras.fps ?? 0, anchored === 'held')
       : filter.state && stateSize && this.stateTextures ? this.stateTextures[this.stateRead] : null;
+    if (this.detail && filter.detailFrom && state && stateSize) {
+      this.spreadLight(state, filter.detailFrom, filter.detailGain ?? 1, stateSize);
+    }
     if (filter.learnsBackground && stateSize) {
       this.afterLearning(filter, stateSize, extras.time ?? performance.now(), anchored === 'held');
     }
@@ -1044,7 +1067,16 @@ export class GlRenderer {
     gl.uniform1f(gl.getUniformLocation(program, 'uPeak'), extras.aids?.peaking ?? 0);
     // Unit conversions a lens may need: a missing location is simply ignored.
     gl.uniform1f(gl.getUniformLocation(program, 'uFps'), extras.fps ?? 0);
-    gl.uniform1f(gl.getUniformLocation(program, 'uAnalysisWidth'), stateSize?.width ?? 0);
+    // In pixels of the grid speeds are stated on, whatever grid was measured on.
+    gl.uniform1f(gl.getUniformLocation(program, 'uAnalysisWidth'),
+      stateSize ? stateSize.width / gridScale(stateSize) : 0);
+    const lit = this.detail && filter.detailFrom && this.lightTextures;
+    gl.uniform1f(gl.getUniformLocation(program, 'uDetail'), lit ? 1 : 0);
+    if (lit) {
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, lit[1]);
+      gl.uniform1i(gl.getUniformLocation(program, 'uLight'), 7);
+    }
     // The frame's colour census. Always bound, so a photo taken between
     // measurements uses the last real one rather than an empty texture.
     gl.activeTexture(gl.TEXTURE4);
@@ -1177,6 +1209,46 @@ export class GlRenderer {
     }
   }
 
+  /** Turn a motion filter's map into the light Detail shows the picture by. */
+  private spreadLight(
+    state: WebGLTexture, channel: 'r' | 'g', gain: number, size: RenderTargetSize
+  ): void {
+    const gl = this.gl;
+    if (!gl) return;
+    this.lightProgram ??= this.buildProgram(VERTEX_OFFSCREEN, LIGHT_FRAGMENT);
+    this.spreadProgram ??= this.buildProgram(VERTEX_OFFSCREEN, SPREAD_FRAGMENT);
+    if (!this.lightProgram || !this.spreadProgram) return;
+    const width = Math.max(1, Math.round(size.width / 4));
+    const height = Math.max(1, Math.round(size.height / 4));
+    gl.activeTexture(gl.TEXTURE5);
+    this.lightFramebuffer ??= gl.createFramebuffer();
+    if (!this.lightTextures || this.lightSize.width !== width || this.lightSize.height !== height) {
+      for (const texture of this.lightTextures ?? []) gl.deleteTexture(texture);
+      this.lightTextures = [this.emptyTexture(gl, width, height), this.emptyTexture(gl, width, height)];
+      this.lightSize = { width, height };
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.lightFramebuffer);
+    gl.viewport(0, 0, width, height);
+    const draw = (program: WebGLProgram, from: WebGLTexture, to: WebGLTexture): void => {
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, to, 0);
+      gl.useProgram(program);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.bindTexture(gl.TEXTURE_2D, from);
+      gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 5);
+      gl.uniform2f(gl.getUniformLocation(program, 'uTexel'), 1 / width, 1 / height);
+      gl.uniform4f(gl.getUniformLocation(program, 'uChannel'),
+        channel === 'r' ? gain : 0, channel === 'g' ? gain : 0, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    draw(this.lightProgram, state, this.lightTextures[0]);
+    draw(this.spreadProgram, this.lightTextures[0], this.lightTextures[1]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** Show the camera's own picture where a motion filter finds movement. */
+  setDetail(on: boolean): void { this.detail = on; }
+
   /**
    * Drop the kept frames: the next one is not a continuation of them. With one
    * frame kept a stale one was a single wrong flash; with sixteen it would be
@@ -1279,6 +1351,9 @@ export class GlRenderer {
       frame: HistoryFrame | undefined, at: PictureMove, found: string, into: WebGLTexture | null
     ): WebGLTexture | null => {
       if (!frame) return null;
+      if (filter.asksChange) {
+        return this.lineUp(frame.texture, at, width, height, size, into, true);
+      }
       return found === 'matched'
         ? this.lineUp(frame.texture, at, width, height, size, into) ?? frame.texture : frame.texture;
     };
@@ -1322,10 +1397,19 @@ export class GlRenderer {
     return { luma, width, height };
   }
 
-  /** The size pictures are matched at, and things are labelled at. */
+  /** The size pictures are matched at. */
   private matchSize(size: RenderTargetSize): RenderTargetSize {
+    return this.shortSideOf(size, MATCH_SHORT_SIDE);
+  }
+
+  /** The size things are labelled at: coarser, because it has to be walked cell by cell. */
+  private labelSize(size: RenderTargetSize): RenderTargetSize {
+    return this.shortSideOf(size, LABEL_SHORT_SIDE);
+  }
+
+  private shortSideOf(size: RenderTargetSize, wanted: number): RenderTargetSize {
     const short = Math.min(size.width, size.height);
-    const share = short > 0 ? MATCH_SHORT_SIDE / short : 1;
+    const share = short > 0 ? Math.min(1, wanted / short) : 1;
     return {
       width: Math.max(1, Math.round(size.width * share)),
       height: Math.max(1, Math.round(size.height * share))
@@ -1338,7 +1422,7 @@ export class GlRenderer {
     this.steadyFramebuffer ??= gl.createFramebuffer();
     if (this.steadySize.width === size.width && this.steadySize.height === size.height) return;
     this.steadySize = { width: size.width, height: size.height };
-    for (const texture of [this.matchTexture, this.softTexture, this.alignedTexture,
+    for (const texture of [this.matchTexture, this.labelTexture, this.softTexture, this.alignedTexture,
       this.alignedMiddle, this.anchoredTexture]) {
       if (texture) gl.deleteTexture(texture);
     }
@@ -1347,6 +1431,8 @@ export class GlRenderer {
     this.anchor = null;
     const small = this.matchSize(size);
     this.matchTexture = this.emptyTexture(gl, small.width, small.height);
+    const label = this.labelSize(size);
+    this.labelTexture = this.emptyTexture(gl, label.width, label.height);
     this.softTexture = this.emptyTexture(gl, size.width, size.height);
     this.alignedTexture = this.emptyTexture(gl, size.width, size.height);
   }
@@ -1364,10 +1450,11 @@ export class GlRenderer {
 
   /** Draw a texture into the small one with a box average, leaving it bound to be read. */
   private shrink(
-    gl: WebGLRenderingContext, program: WebGLProgram, from: WebGLTexture, small: RenderTargetSize
+    gl: WebGLRenderingContext, program: WebGLProgram, from: WebGLTexture,
+    into: WebGLTexture | null, small: RenderTargetSize
   ): void {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.steadyFramebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.matchTexture, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, into, 0);
     gl.viewport(0, 0, small.width, small.height);
     gl.useProgram(program);
     gl.enableVertexAttribArray(0);
@@ -1436,7 +1523,12 @@ export class GlRenderer {
         const read = this.stateTextures?.[this.stateRead];
         if (read && this.lineUp(read, anchor.move, width, height, size, this.stateTextures![next])) {
           this.stateRead = next;
-          this.shapeKeeper.reanchor(anchor.move, width, height);
+          // The same move, in the coarser cells things are labelled in.
+          const cells = this.labelSize(size);
+          this.shapeKeeper.reanchor({
+            ...anchor.move,
+            dx: anchor.move.dx * cells.width / width, dy: anchor.move.dy * cells.height / height
+          }, cells.width, cells.height);
           this.anchor = { luma, last: luma, move: NO_MOVE, misses: 0, age: 0 };
         }
       }
@@ -1462,14 +1554,14 @@ export class GlRenderer {
     const gl = this.gl;
     const learned = this.stateTextures?.[this.stateRead];
     if (!gl || !learned) return;
-    const small = this.matchSize(size);
     if (held && this.anchor && ++this.anchor.age >= ANCHOR_REFRESH) {
       // MATCH AGAINST THE ROOM, NOT AGAINST ONE FRAME OF IT. The first frame
       // had whatever was passing in it, and the light has changed since.
       this.softProgram ??= this.buildProgram(VERTEX_OFFSCREEN, SOFT_FRAGMENT);
       if (this.softProgram) {
-        this.shrink(gl, this.softProgram, learned, small);
-        this.anchor.luma = this.readLuma(gl, small.width, small.height);
+        const match = this.matchSize(size);
+        this.shrink(gl, this.softProgram, learned, this.matchTexture, match);
+        this.anchor.luma = this.readLuma(gl, match.width, match.height);
         this.anchor.age = 0;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
@@ -1478,18 +1570,19 @@ export class GlRenderer {
     this.cellsProgram ??= this.buildProgram(VERTEX_OFFSCREEN, CELLS_FRAGMENT);
     if (!this.cellsProgram) return;
     this.steadyTextures(gl, size);
+    const small = this.labelSize(size);
     const frame = held ? this.anchoredTexture : this.sourceTexture;
     if (!frame) return;
     gl.activeTexture(gl.TEXTURE6);
     gl.bindTexture(gl.TEXTURE_2D, learned);
     gl.useProgram(this.cellsProgram);
     gl.uniform1i(gl.getUniformLocation(this.cellsProgram, 'uPrevious'), 6);
-    this.shrink(gl, this.cellsProgram, frame, small);
+    this.shrink(gl, this.cellsProgram, frame, this.labelTexture, small);
     const cells = new Uint8Array(small.width * small.height * 4);
     gl.readPixels(0, 0, small.width, small.height, gl.RGBA, gl.UNSIGNED_BYTE, cells);
     this.softProgram ??= this.buildProgram(VERTEX_OFFSCREEN, SOFT_FRAGMENT);
     if (!this.softProgram) return;
-    this.shrink(gl, this.softProgram, learned, small);
+    this.shrink(gl, this.softProgram, learned, this.labelTexture, small);
     const room = new Uint8Array(small.width * small.height * 4);
     gl.readPixels(0, 0, small.width, small.height, gl.RGBA, gl.UNSIGNED_BYTE, room);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1525,12 +1618,13 @@ export class GlRenderer {
   /** The old frame redrawn where the new one is. */
   private lineUp(
     old: WebGLTexture, move: PictureMove, width: number, height: number, size: RenderTargetSize,
-    into: WebGLTexture | null
+    into: WebGLTexture | null, asRange = false
   ): WebGLTexture | null {
     const gl = this.gl;
     if (!gl || !into || !this.softTexture || !this.steadyFramebuffer) return null;
-    this.warpProgram ??= this.buildProgram(VERTEX_OFFSCREEN, WARP_FRAGMENT);
-    const program = this.warpProgram;
+    if (asRange) this.rangeProgram ??= this.buildProgram(VERTEX_OFFSCREEN, RANGE_FRAGMENT);
+    else this.warpProgram ??= this.buildProgram(VERTEX_OFFSCREEN, WARP_FRAGMENT);
+    const program = asRange ? this.rangeProgram : this.warpProgram;
     if (!program) return null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.steadyFramebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, into, 0);
@@ -1546,6 +1640,7 @@ export class GlRenderer {
     gl.uniform1i(gl.getUniformLocation(program, 'uPrevious'), 6);
     const [scale, turn, across, down] = moveToUv(move, width, height);
     gl.uniform4f(gl.getUniformLocation(program, 'uMove'), scale, turn, across, down);
+    gl.uniform2f(gl.getUniformLocation(program, 'uTexel'), 1 / size.width, 1 / size.height);
     gl.uniform1f(gl.getUniformLocation(program, 'uAspect'), size.width / size.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

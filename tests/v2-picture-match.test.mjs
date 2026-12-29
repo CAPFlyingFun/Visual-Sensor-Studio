@@ -4,7 +4,7 @@ import {
   NO_MOVE, cornerTravel, matchPictures, moveToUv, thenMove
 } from '../.test-build/v2/vision/picture-match.js';
 import {
-  COMPARE_LEVELS, DEFAULT_COMPARE, MAX_COMPARE_BACK, backForFilter, backForLevel, blipNote, compareNote, speedScaleNote
+  COMPARE_LEVELS, DEFAULT_COMPARE, MAX_COMPARE_BACK, backForFilter, backForLevel, blipNote, compareNote, gridScale, motionGrid, speedScaleNote
 } from '../.test-build/v2/render/motion-compare.js';
 
 /*
@@ -108,8 +108,8 @@ test('Compare with: the last frame unless asked, and the note says how long ago 
   assert.match(compareNote('8', 30), /0\.27 s ago\./);
   assert.match(compareNote('8', 60), /0\.13 s ago\./, 'the MEASURED rate, not an assumed one');
   assert.match(compareNote('8', 0), /until measured/);
-  assert.match(speedScaleNote(1, 384), /in 1\.6 s or faster/);
-  assert.match(speedScaleNote(16, 384), /in 26 s or faster/);
+  assert.match(speedScaleNote(1, { width: 384, height: 512 }), /in 1\.6 s or faster/);
+  assert.match(speedScaleNote(16, { width: 576, height: 768 }), /in 26 s or faster/);
 });
 
 test('Blip needs a frame between the two ends, so its shortest reach is two', () => {
@@ -118,4 +118,17 @@ test('Blip needs a frame between the two ends, so its shortest reach is two', ()
   assert.equal(backForFilter('16', true), 16);
   assert.match(blipNote('1', 60), /within 2 frames, 0\.03 s\./);
   assert.match(blipNote('8', 0), /at 30 fps, until measured/);
+});
+
+test('motion is measured on a finer grid, and the kept frames stay inside the memory they are allowed', () => {
+  for (const level of COMPARE_LEVELS) {
+    const short = motionGrid(level.back);
+    assert.ok(short >= 576, `${level.label}: finer than the 384 that looked like a blur`);
+    // Four bytes a pixel, on the tallest picture a phone gives.
+    const megabytes = short * short * 16 / 9 * 4 * level.back / 1e6;
+    assert.ok(megabytes < 40, `${level.label}: ${megabytes.toFixed(0)} MB of kept frames`);
+  }
+  assert.equal(gridScale({ width: 768, height: 1366 }), 2);
+  // The same speed is the same sentence whatever it was measured on.
+  assert.equal(speedScaleNote(4, { width: 768, height: 1024 }), speedScaleNote(4, { width: 384, height: 512 }));
 });

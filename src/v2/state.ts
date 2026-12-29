@@ -178,6 +178,11 @@ export interface V2State {
    */
   steady: boolean;
   /**
+   * DETAIL: motion filters light up the camera's own sharp picture where
+   * something moved, instead of painting over it.
+   */
+  detail: boolean;
+  /**
    * GYRO ALIGNMENT: whether frame averaging is steadied by the phone's own
    * orientation. Its own switch rather than a level on the averaging ladder,
    * because it needs a motion permission and can therefore be REFUSED — a
@@ -269,6 +274,7 @@ const state: V2State = {
   frameAverage: DEFAULT_FRAME_AVERAGE,
   compareWith: DEFAULT_COMPARE,
   steady: false,
+  detail: false,
   align: false,
   motionStatus: 'off',
   autoShot: false,

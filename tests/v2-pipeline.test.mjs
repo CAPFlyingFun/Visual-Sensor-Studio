@@ -2645,9 +2645,11 @@ test('Flow reports direction, and admits what direction it cannot see', () => {
   const body = flow.state.slice(flow.state.indexOf('void main'));
 
   // The gradient constraint: v = -It * (Ix, Iy) / (Ix^2 + Iy^2).
-  assert.match(body, /vec2 v = -gated \* vec2\(dx, dy\) \/ \(dx \* dx \+ dy \* dy \+ 0\.0016\);/);
+  assert.match(body, /vec2 slope = vec2\(dx, dy\) \* grid;/, 'the slope as it would be on the grid this was tuned on');
+  assert.match(body, /vec2 v = -gated \* slope \/ \(dot\(slope, slope\) \+ 0\.0016\);/);
   // SIGNED in time, unlike Speed's magnitude — the sign IS the direction.
-  assert.match(body, /float dt = now - before;/);
+  assert.match(body, /float dt = changed\(vUv\);/);
+  assert.match(flow.state, /return now - luma\(older\);/);
   assert.ok(!/abs\(now - before\)/.test(body), 'an absolute difference has no direction in it');
   // The epsilon stops a flat region, where the division is meaningless, from
   // reporting an enormous velocity.
@@ -2678,7 +2680,7 @@ test('Flow reports direction, and admits what direction it cannot see', () => {
   assert.match(flow.note, /NORMAL FLOW/);
 
   assert.equal(flow.temporal, true);
-  assert.match(body, /uPrevious/, 'the state pass is what reads the frame before');
+  assert.match(flow.state.slice(SHADER_HEADER.length), /uPrevious/, 'the state pass is what reads the frame before');
 });
 
 test('Background reuses the learned model the novelty channel already uses', () => {

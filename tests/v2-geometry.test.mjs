@@ -3710,6 +3710,75 @@ test('Steady keeps a learned background dark while the hand drifts, and keeps th
     });
   });
 
+test('a leaf stands out from leaf litter in a moving hand, and Detail shows the leaf itself (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        // LITTER: detail finer than the grid, which is what no lining up can fix.
+        for (let i = 0; i < 26000; i++) {
+          const g = 60 + random() * 160 | 0;
+          rc.fillStyle = 'rgb(' + g + ',' + (g * 0.8 | 0) + ',' + (g * 0.7 | 0) + ')';
+          rc.fillRect(random() * 900, random() * 1160, 3 + random() * 6, 2 + random() * 5);
+        }
+        const run = (id, steady, detail) => {
+          renderer.setComparison(4, steady); renderer.setDetail(detail); renderer.startOver();
+          let data;
+          for (let i = 0; i < 24; i++) {
+            const hx = 9 * Math.sin(i / 5), hy = 7 * Math.sin(i / 4 + 1);
+            // One leaf, a sixtieth of the picture across, blown along.
+            paint(hx, hy, { x: 260 + i * 9, y: 500, w: 13, h: 11, colour: '#fff4b0' });
+            data = frame(id, 30);
+            if (i === 23) return { data, x: 260 + i * 9 - hx, y: 500 - hy };
+          }
+        };
+        const peak = ({ data, x, y }) => {
+          let best = 0;
+          for (let py = (y / 4 | 0) - 1; py <= (y + 11) / 4 + 1; py++) for (let px = (x / 4 | 0) - 1; px <= (x + 13) / 4 + 1; px++) {
+            const i = (py * size.width + px) * 4; best = Math.max(best, value(data[i], data[i + 1], data[i + 2]));
+          }
+          return best;
+        };
+        const out = {};
+        for (const steady of [false, true]) {
+          const seen = run('trails', steady, false);
+          out[steady ? 'steady' : 'loose'] = { leaf: peak(seen), litter: grab(seen.data, 60, 700, 640, 280) };
+        }
+        // Detail: the leaf in its own colour, the litter dimmed. At a grid like
+        // the app's, because the pool of light is a share of the grid.
+        const big = { width: 576, height: 768 };
+        renderer.setComparison(4, true); renderer.setDetail(true); renderer.startOver();
+        let lx, ly;
+        for (let i = 0; i < 24; i++) {
+          const hx = 9 * Math.sin(i / 5), hy = 7 * Math.sin(i / 4 + 1);
+          paint(hx, hy, { x: 260 + i * 9, y: 500, w: 13, h: 11, colour: '#fff4b0' });
+          renderer.uploadFrame(source); renderer.render('trails', big, big, { fps: 30 }); renderer.snapshotHistory(big);
+          lx = 260 + i * 9 - hx; ly = 500 - hy;
+        }
+        const copy = document.createElement('canvas'); copy.width = 576; copy.height = 768;
+        const cc = copy.getContext('2d'); cc.drawImage(canvas, 0, 0);
+        const at = (x, y) => [...cc.getImageData(Math.round(x * 0.75), Math.round(y * 0.75), 1, 1).data.slice(0, 3)];
+        out.leafColour = at(lx + 6, ly + 5);
+        let sum = 0, n = 0;
+        const litter = cc.getImageData(45, 525, 480, 210).data;
+        for (let i = 0; i < litter.length; i += 4) { sum += Math.max(litter[i], litter[i + 1], litter[i + 2]); n++; }
+        out.litterLight = sum / n;
+        renderer.setDetail(false);
+        return out;
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      const { loose, steady } = result;
+      assert.ok(loose.litter > 0.3, `the litter has to be a real test, got ${loose.litter.toFixed(2)}`);
+      assert.ok(steady.litter < 0.04, `Steady: litter that did not move is dark, ${loose.litter.toFixed(2)} -> ${steady.litter.toFixed(3)}`);
+      assert.ok(steady.leaf > 0.6, `and the leaf is bright, got ${steady.leaf.toFixed(2)}`);
+      const [r, g, b] = result.leafColour;
+      assert.ok(r > 150 && g > 130, `Detail shows the leaf, got ${result.leafColour}`);
+      assert.ok(result.litterLight < 60, `in a dimmed room, got ${result.litterLight.toFixed(0)}`);
+      await page.close();
+    });
+  });
+
 test('Steady shows without Compare with where there is no older frame to choose (fake device)',
   { skip: runnable ? false : 'no browser available' }, async () => {
     await withBrowser(async (browser, base) => {
@@ -3733,7 +3802,12 @@ test('Steady shows without Compare with where there is no older frame to choose 
       assert.deepEqual(await controls('background'), { compare: false, steady: true, failed: false });
       assert.deepEqual(await controls('keepshape'), { compare: false, steady: true, failed: false });
       assert.match(await page.locator('#v2CompareNote').textContent(), /moving/);
+      assert.equal(await page.locator('#v2MotionDetail').isVisible(), false, 'Keep Shape already shows its thing');
       assert.deepEqual(await controls('trails'), { compare: true, steady: true, failed: false });
+      await page.click('#v2MotionDetail');
+      assert.equal(await page.locator('#v2MotionDetail').getAttribute('aria-pressed'), 'true');
+      await page.waitForTimeout(500);
+      assert.match(await page.locator('#v2DiagAnalysis').textContent(), /768/, 'and motion is measured on the finer grid');
       assert.deepEqual(await controls('edges'), { compare: false, steady: false, failed: false });
       await context.close();
     });

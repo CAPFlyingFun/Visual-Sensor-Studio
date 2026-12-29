@@ -65,8 +65,13 @@ export interface PictureMatch {
   verdict: 'still' | 'matched' | 'lost';
 }
 
-/** The short side the match runs at. Small enough to be cheap every frame. */
-export const MATCH_SHORT_SIDE = 96;
+/**
+ * The short side the match runs at. Small enough to do every frame, and not
+ * smaller: at 96, on a yard of dead leaves with a real hand's shake, the ground
+ * was left up to two camera pixels out, which is the width of a leaf's edge. At
+ * 192 it is under half of one.
+ */
+export const MATCH_SHORT_SIDE = 192;
 
 /** A disagreement this large (0..1 brightness) counts for a quarter, more for almost nothing. */
 const ROBUST_SCALE = 0.03;
@@ -78,14 +83,20 @@ const MAX_TURN = 0.2;
 const MAX_SCALE = 0.15;
 /** Least slope, per pixel, for a picture to be worth matching at all. */
 const MIN_TEXTURE = 1e-5;
-/** What a move of more than a pixel must bring the disagreement down to. */
+/** What a large move must bring the disagreement down to. */
 const MUST_EXPLAIN = 0.75;
 /** What any move must bring it down to before it is acted on. */
 const WORTH_ACTING = 0.9;
-const PASSES = [8, 6, 5];
-/** Pixels stepped at full, half and quarter size. Five numbers do not need sixteen thousand votes. */
-const SKIPS = [4, 1, 1];
-const STAGGER = 2;
+/** The smallest copy a search for an unknown move starts from. */
+const SMALLEST = 24;
+/** And where one starts that already has a good guess. */
+const GUESSED = 48;
+/**
+ * Pixels stepped over, by how large the copy is. Four thousand well-spread votes
+ * settle five numbers as well as sixty thousand do.
+ */
+const skipFor = (short: number): number => (short >= 144 ? 8 : short >= 72 ? 4 : 1);
+const STAGGER = 3;
 
 interface Level { width: number; height: number; data: Float32Array }
 
@@ -229,9 +240,10 @@ function disagreement(now: Level, old: Level, p: Float64Array, gain: number): nu
   const cx = (width - 1) / 2;
   const cy = (height - 1) / 2;
   const bins = new Float64Array(64);
+  const stride = Math.max(1, Math.round(Math.min(width, height) / 48));
   let total = 0;
-  for (let y = 1; y < height - 1; y += 2) {
-    for (let x = 1; x < width - 1; x += 2) {
+  for (let y = 1; y < height - 1; y += stride) {
+    for (let x = 1; x < width - 1; x += stride) {
       const X = x - cx;
       const Y = y - cy;
       const sx = x + p[0] * X - p[1] * Y + p[2];
@@ -276,21 +288,23 @@ export function matchPictures(
     || now.length < width * height || old.length < width * height) return lost;
   const nows: Level[] = [{ width, height, data: now }];
   const olds: Level[] = [{ width, height, data: old }];
-  for (let i = 1; i < PASSES.length; i++) {
-    nows.push(halve(nows[i - 1]));
-    olds.push(halve(olds[i - 1]));
+  // WITH A GUESS, START AT 48. The smallest picture is there to find a large
+  // unknown move, and at that size a big moving thing is most of the detail
+  // there is, so it pulls a good guess away.
+  const start = guess ? GUESSED : SMALLEST;
+  while (Math.min(nows[nows.length - 1].width, nows[nows.length - 1].height) >= start * 2) {
+    nows.push(halve(nows[nows.length - 1]));
+    olds.push(halve(olds[olds.length - 1]));
   }
-  // WITH A GUESS, START AT HALF SIZE. The quarter-size picture is there to find
-  // a large unknown move, and at that size a big moving thing is most of the
-  // detail there is, so it pulls a good guess away.
-  const top = guess ? 1 : PASSES.length - 1;
+  const top = nows.length - 1;
   const from = guess ?? NO_MOVE;
   const shrink = 2 ** top;
   const p = new Float64Array([from.scale, from.turn, from.dx / shrink, from.dy / shrink]);
   const gain = { value: 0 };
   let end = { ok: false, last: Infinity, texture: 0 };
   for (let level = top; level >= 0; level--) {
-    end = refine(nows[level], olds[level], p, gain, PASSES[PASSES.length - 1 - level], SKIPS[level]);
+    const short = Math.min(nows[level].width, nows[level].height);
+    end = refine(nows[level], olds[level], p, gain, level === top ? 8 : 5, skipFor(short));
     if (!end.ok) return lost;
     if (level > 0) { p[2] *= 2; p[3] *= 2; }
   }
@@ -303,10 +317,10 @@ export function matchPictures(
   }
   const without = disagreement(nows[0], olds[0], new Float64Array(4), gain.value);
   const withMove = disagreement(nows[0], olds[0], p, gain.value);
-  // A LARGE move has to explain the picture much better, not slightly. Laying
+  // A LARGE move, a hundredth of the picture or more, has to explain the picture much better, not slightly. Laying
   // any busy picture somewhere else over itself improves it a little by luck;
   // the right place improves it a lot.
-  if (cornerTravel(move, width, height) > 1) {
+  if (cornerTravel(move, width, height) > Math.min(width, height) / 96) {
     return withMove > without * MUST_EXPLAIN ? lost : { move, measured: move, verdict: 'matched' };
   }
   // A SMALL one has to be clearly better than doing nothing. On a tripod the

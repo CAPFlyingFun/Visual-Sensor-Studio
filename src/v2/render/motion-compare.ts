@@ -60,6 +60,28 @@ export function compareNote(id: string, deliveredFps: number): string {
   return `Compares with ${seconds.toFixed(2)} s ago${measured ? '' : ' (at 30 fps, until measured)'}. ${level.note}`;
 }
 
+/** The grid motion was first measured on, and the one speeds are stated in. */
+export const BASE_GRID = 384;
+
+/**
+ * HOW FINE A GRID MOTION IS MEASURED ON, by its short side.
+ *
+ * 384 stretched over a phone screen is three screen pixels to a measurement,
+ * which is most of why a motion filter looked like a blur. Twice that shows
+ * things half the size. What it costs is memory: every kept frame is four times
+ * bigger, so the longest reach, which keeps sixteen, gets a grid in between.
+ * Either way the kept frames stay under about 30 MB.
+ */
+export function motionGrid(back: number): number {
+  return back > 8 ? 576 : 768;
+}
+
+/** How much finer than the base grid a size is. */
+export function gridScale(size: { width: number; height: number }): number {
+  const short = Math.min(size.width, size.height);
+  return short > 0 ? short / BASE_GRID : 1;
+}
+
 /**
  * How far back THIS filter looks. Blip needs a frame between the two ends, so
  * "last frame" means two back for it: the shortest visit there is.
@@ -85,9 +107,9 @@ export const SPEED_FULL_SCALE = 8;
  * to cross the picture. Reaching further back lowers it, which is how a slow
  * thing gets a colour at all, so the scale has to be said out loud.
  */
-export function speedScaleNote(back: number, analysisWidth: number): string {
-  if (!(back > 0) || !(analysisWidth > 0)) return '';
+export function speedScaleNote(back: number, analysis: { width: number; height: number }): string {
+  if (!(back > 0) || !(analysis.width > 0)) return '';
   const pixelsPerSecond = SPEED_FULL_SCALE * NOMINAL_FPS / back;
-  const seconds = analysisWidth / pixelsPerSecond;
+  const seconds = analysis.width / gridScale(analysis) / pixelsPerSecond;
   return `Brightest colour: crossing the picture in ${seconds < 10 ? seconds.toFixed(1) : seconds.toFixed(0)} s or faster.`;
 }

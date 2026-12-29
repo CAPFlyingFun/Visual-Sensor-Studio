@@ -39,6 +39,18 @@ export interface FilterDefinition {
    * frame onto it. The display pass must read uState through placed().
    */
   learnsBackground?: boolean;
+  /**
+   * Can show the camera's own picture where it finds movement (see DETAIL), and
+   * which channel of its state says how much movement that is.
+   */
+  detailFrom?: 'r' | 'g';
+  /** How far that is turned up for the light: a slow thing is a low number and still worth seeing. */
+  detailGain?: number;
+  /**
+   * Asks only how much the brightness changed, through CHANGED, so with Steady
+   * on it is handed the older frame as a range rather than as a picture.
+   */
+  asksChange?: boolean;
   /** Reads uShapes: whole objects found and followed by vision/shapes.ts. */
   needsShapes?: boolean;
   /** Fragment shader; samples uFrame, may read uTexel, uRamp, uPrevious, uState. */
@@ -500,26 +512,146 @@ vec3 present(vec3 color, vec2 uv) {
 const HEADER = SHADER_HEADER;
 
 /**
+ * A neighbouring spot, kept inside the picture. Past the border each texture
+ * repeats its OWN last pixel, and the camera frame's is a quarter the size of
+ * an older frame's, so the two disagreed along the edge of a still picture.
+ */
+const NEIGHBOUR = `vec2 beside(vec2 offset) {
+  return clamp(vUv + offset * uTexel, uTexel * 0.5, 1.0 - uTexel * 0.5);
+}
+`;
+
+/** The darkest and brightest of a spot and its four neighbours, per channel. */
+const RANGE = NEIGHBOUR + `void range(sampler2D frame, out vec3 low, out vec3 high) {
+  vec3 c = texture2D(frame, vUv).rgb;
+  vec3 l = texture2D(frame, beside(vec2(-1.0, 0.0))).rgb;
+  vec3 r = texture2D(frame, beside(vec2(1.0, 0.0))).rgb;
+  vec3 u = texture2D(frame, beside(vec2(0.0, -1.0))).rgb;
+  vec3 d = texture2D(frame, beside(vec2(0.0, 1.0))).rgb;
+  low = min(c, min(min(l, r), min(u, d)));
+  high = max(c, max(max(l, r), max(u, d)));
+}
+`;
+
+/** For passes that have to be right to a fraction of a pixel; the reason is at SOFT. */
+const POSITION_PRECISION = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+`;
+
+/**
+ * WHAT CHANGED SINCE THE OLDER FRAME, with its sign, for every filter that asks.
+ *
+ * With Steady on, uPrevious is not the older picture but what RANGE_FRAGMENT
+ * made of it: the darkest and brightest this spot could have been, given that
+ * the lining up is only good to a fraction of a pixel. Inside that, nothing
+ * moved that anybody could vouch for. Beyond it, something did.
+ */
+const CHANGED = `const float SURE_OF_IT = 0.03;
+uniform float uLinedUp;
+float changed(vec2 uv) {
+  float now = luma(texture2D(uFrame, uv).rgb);
+  vec3 older = texture2D(uPrevious, uv).rgb;
+  if (uLinedUp < 0.5) return now - luma(older);
+  // The range says WHETHER, the difference says HOW MUCH. The excess alone would
+  // read every speed low, by however busy the ground behind it happened to be.
+  float beyond = abs(now - clamp(now, older.r, older.g));
+  return (now - older.b) * smoothstep(0.0, SURE_OF_IT, beyond);
+}
+`;
+
+/**
+ * DETAIL: the camera's own picture, wherever something moved.
+ *
+ * Joshua, 2026-12-29: "so it looks sharper and easier to see objects instead of
+ * a blur... Good for trails but not details."
+ *
+ * A motion filter is a map of WHERE, drawn at the size it was measured, and
+ * stretched over a phone screen it is a glow. The sharp picture of the thing is
+ * already here, in the camera frame. So the map is used as a light: the room is
+ * dimmed, and whatever moves is lit up and shown as the camera saw it, with the
+ * filter's own colour laid over it so the reading is not lost.
+ *
+ * The light reaches a little past what moved. Movement is found along a thing's
+ * edges, and a light no wider than its edges would show an outline.
+ */
+const DETAIL = `uniform float uDetail;
+uniform sampler2D uLight;
+vec3 withDetail(vec3 painted, float here) {
+  if (uDetail < 0.5) return painted;
+  vec3 scene = texture2D(uFrame, vUv).rgb;
+  float shown = smoothstep(0.18, 0.45, texture2D(uLight, vUv).r);
+  float colour = smoothstep(0.15, 0.85, here) * 0.4;
+  return mix(vec3(luma(scene)) * 0.2, mix(scene, painted, colour), shown);
+}
+`;
+
+/**
+ * THE LIGHT ITSELF, in two passes at a quarter of the measured size.
+ *
+ * First the BRIGHTEST of each four by four, not the average: one small leaf is
+ * a sixteenth of its patch, and averaged in it would be gone. Then each patch
+ * lends some of its light to the ones around it, less with distance, which is
+ * what makes a soft pool around a thing instead of a jagged cut-out.
+ */
+export const LIGHT_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform vec2 uTexel;
+uniform vec4 uChannel;
+void main() {
+  float most = 0.0;
+  float total = 0.0;
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      vec2 at = (vec2(float(x), float(y)) - 1.5) * 0.25;
+      float here = dot(texture2D(uFrame, vUv + at * uTexel), uChannel);
+      most = max(most, here);
+      total += here;
+    }
+  }
+  // One lit pixel alone is grain. Even the smallest leaf lights two or three.
+  gl_FragColor = vec4(vec3(min(most, total * 0.4)), 1.0);
+}`;
+
+export const SPREAD_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform vec2 uTexel;
+void main() {
+  float most = 0.0;
+  for (int y = -3; y <= 3; y++) {
+    for (int x = -3; x <= 3; x++) {
+      vec2 away = vec2(float(x), float(y));
+      float share = 1.0 - smoothstep(1.0, 4.2, length(away));
+      most = max(most, texture2D(uFrame, vUv + away * uTexel).r * share);
+    }
+  }
+  gl_FragColor = vec4(vec3(most), 1.0);
+}`;
+
+/**
  * The Speed state pass, exported so a custom lens bound to the speed channel
  * runs the SAME estimator (Rule 4) rather than a second one.
  */
-export const SPEED_STATE = HEADER + `uniform float uFps;
+export const SPEED_STATE = HEADER + CHANGED + `uniform float uFps;
+uniform float uGrid;
 void main() {
-  float now = luma(texture2D(uFrame, vUv).rgb);
-  float before = luma(texture2D(uPrevious, vUv).rgb);
   float dx = luma(texture2D(uFrame, vUv + uTexel * vec2(1.0, 0.0)).rgb)
            - luma(texture2D(uFrame, vUv - uTexel * vec2(1.0, 0.0)).rgb);
   float dy = luma(texture2D(uFrame, vUv + uTexel * vec2(0.0, 1.0)).rgb)
            - luma(texture2D(uFrame, vUv - uTexel * vec2(0.0, 1.0)).rgb);
   float grad = length(vec2(dx, dy)) * 0.5;
-  float dt = abs(now - before);
+  float dt = abs(changed(vUv));
   float flow = dt * smoothstep(0.01, 0.05, dt) / (grad + 0.02);
   // THE SAME MOVEMENT READS THE SAME AT ANY FRAME RATE. Twice the frames means
   // half the travel between them, so the travel is stated as it would be at
   // 30, and the easing covers the same stretch of time rather than the same
   // number of frames. At 30 both are exactly what they always were.
   float rate = (uFps > 1.0 ? uFps : 30.0) / 30.0;
-  float target = clamp(flow * rate / 8.0, 0.0, 1.0);
+  // In pixels of a 384 grid whatever the grid is, so a finer one is sharper
+  // and not faster.
+  float target = clamp(flow * rate / (8.0 * max(uGrid, 0.01)), 0.0, 1.0);
   float s = mix(texture2D(uState, vUv).r, target, 1.0 - pow(0.65, 1.0 / rate));
   gl_FragColor = vec4(s, s, s, 1.0);
 }`;
@@ -653,12 +785,6 @@ void main() { gl_FragColor = vec4(texture2D(uFrame, vUv).rgb * uAmplify, 1.0); }
  * highp, because at mediump a position in the picture is only good to about a
  * fifth of an analysis pixel, which is the size of the thing being corrected.
  */
-const POSITION_PRECISION = `#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-`;
 
 export const SOFT_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
 uniform sampler2D uFrame;
@@ -707,6 +833,48 @@ void main() {
     uMove.y * c.x * uAspect + uMove.x * c.y);
   float inside = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
   gl_FragColor = vec4(mix(texture2D(uFrame, vUv).rgb, texture2D(uPrevious, src).rgb, inside), inside);
+}`;
+
+/**
+ * THE OLDER FRAME AS A RANGE, laid where the new one is.
+ *
+ * Dead leaves are finer than any grid they are measured on, so shifted by half
+ * a square every square reads differently though not one leaf has moved. No
+ * lining up can undo that; it is in how a grid sees. But how MUCH a spot can
+ * change that way is plain from the spot: as much as it differs from the ones
+ * beside it, and a little more. A fence board hardly at all, leaf litter a lot.
+ *
+ * Read from the older frame's own squares, not from between them, because
+ * blending neighbours is exactly what hides how far apart they are.
+ */
+export const RANGE_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform sampler2D uPrevious;
+uniform vec4 uMove;
+uniform float uAspect;
+uniform vec2 uTexel;
+const vec3 WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
+const float SPARE = 0.25;
+void main() {
+  vec2 c = vUv - 0.5;
+  vec2 src = vUv + uMove.zw + vec2(
+    uMove.x * c.x - uMove.y * c.y / uAspect,
+    uMove.y * c.x * uAspect + uMove.x * c.y);
+  float inside = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
+  vec2 middle = (floor(src / uTexel) + 0.5) * uTexel;
+  float low = 1.0;
+  float high = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float near = dot(texture2D(uPrevious, middle + vec2(float(x), float(y)) * uTexel).rgb, WEIGHTS);
+      low = min(low, near);
+      high = max(high, near);
+    }
+  }
+  float spare = (high - low) * SPARE;
+  float now = dot(texture2D(uFrame, vUv).rgb, WEIGHTS);
+  float before = dot(texture2D(uPrevious, src).rgb, WEIGHTS);
+  gl_FragColor = vec4(mix(vec3(now), vec3(low - spare, high + spare, before), inside), inside);
 }`;
 
 export const AVERAGE_FRAGMENT = `precision mediump float;
@@ -758,28 +926,6 @@ void main() {
   float next = min(1.0, held.r + floor(fine) / 255.0);
   gl_FragColor = moved > 0.5 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(next, fract(fine), 0.0, 1.0);
 }`;
-
-/**
- * A neighbouring spot, kept inside the picture. Past the border each texture
- * repeats its OWN last pixel, and the camera frame's is a quarter the size of
- * an older frame's, so the two disagreed along the edge of a still picture.
- */
-const NEIGHBOUR = `vec2 beside(vec2 offset) {
-  return clamp(vUv + offset * uTexel, uTexel * 0.5, 1.0 - uTexel * 0.5);
-}
-`;
-
-/** The darkest and brightest of a spot and its four neighbours, per channel. */
-const RANGE = NEIGHBOUR + `void range(sampler2D frame, out vec3 low, out vec3 high) {
-  vec3 c = texture2D(frame, vUv).rgb;
-  vec3 l = texture2D(frame, beside(vec2(-1.0, 0.0))).rgb;
-  vec3 r = texture2D(frame, beside(vec2(1.0, 0.0))).rgb;
-  vec3 u = texture2D(frame, beside(vec2(0.0, -1.0))).rgb;
-  vec3 d = texture2D(frame, beside(vec2(0.0, 1.0))).rgb;
-  low = min(c, min(min(l, r), min(u, d)));
-  high = max(c, max(max(l, r), max(u, d)));
-}
-`;
 
 /**
  * NOVELTY — a slowly learned background, so the display pass can ask how far
@@ -876,12 +1022,11 @@ void main() {
  * where both frames are point-sampled on the same grid. Flow now does too.
  * The state holds direction in .r (0..1 around the wheel) and speed in .g.
  */
-export const FLOW_STATE = HEADER + `const float NOISE_FLOOR = 0.012;
+export const FLOW_STATE = HEADER + CHANGED + `uniform float uGrid;
+const float NOISE_FLOOR = 0.012;
 const float FULL_SPEED = 0.055;
 
 void main() {
-  float now = luma(texture2D(uFrame, vUv).rgb);
-  float before = luma(texture2D(uPrevious, vUv).rgb);
   float dx = luma(texture2D(uFrame, vUv + uTexel * vec2(1.0, 0.0)).rgb)
            - luma(texture2D(uFrame, vUv - uTexel * vec2(1.0, 0.0)).rgb);
   float dy = luma(texture2D(uFrame, vUv + uTexel * vec2(0.0, 1.0)).rgb)
@@ -891,9 +1036,13 @@ void main() {
   // direction. The gate before the division is Speed's, and it is the second
   // half of why Speed was well behaved: a difference too small to be motion
   // must not be divided by a small gradient and become a large velocity.
-  float dt = now - before;
+  float dt = changed(vUv);
   float gated = dt * smoothstep(0.008, 0.035, abs(dt));
-  vec2 v = -gated * vec2(dx, dy) / (dx * dx + dy * dy + 0.0016);
+  // On a finer grid a slope is spread over more pixels, so both are put back to
+  // what they would be at 384, where the constants were chosen.
+  float grid = max(uGrid, 0.01);
+  vec2 slope = vec2(dx, dy) * grid;
+  vec2 v = -gated * slope / (dot(slope, slope) + 0.0016);
 
   // THE SPEED IS SMOOTHED OVER FRAMES; THE DIRECTION IS NOT.
   //
@@ -1001,7 +1150,7 @@ void main() {
   gl_FragColor = vec4(value, value, value, 1.0);
 }`;
 
-export const MOTION_STATE = HEADER + `float delta(vec2 uv) {
+export const MOTION_STATE = HEADER + CHANGED + `float delta(vec2 uv) {
   return abs(luma(texture2D(uFrame, uv).rgb) - luma(texture2D(uPrevious, uv).rgb));
 }
 
@@ -1009,6 +1158,8 @@ void main() {
   float smoothed = (delta(vUv) * 2.0
     + delta(vUv - vec2(uTexel.x, 0.0)) + delta(vUv + vec2(uTexel.x, 0.0))
     + delta(vUv - vec2(0.0, uTexel.y)) + delta(vUv + vec2(0.0, uTexel.y))) / 6.0;
+  // Lined up, one spot's answer is clean enough to use as it is, and sharper.
+  if (uLinedUp > 0.5) smoothed = abs(changed(vUv));
   gl_FragColor = vec4(smoothed, smoothed, smoothed, 1.0);
 }`;
 
@@ -1022,7 +1173,7 @@ void main() {
  */
 const MIDDLE_GREY = 'const float MIDDLE_GREY = 128.0 / 255.0;\n';
 
-export const MOTION_EMBOSS_STATE = HEADER + MIDDLE_GREY + NEIGHBOUR + `float change(vec2 uv) {
+export const MOTION_EMBOSS_STATE = HEADER + MIDDLE_GREY + NEIGHBOUR + CHANGED + `float change(vec2 uv) {
   return luma(texture2D(uFrame, uv).rgb) - luma(texture2D(uPrevious, uv).rgb);
 }
 
@@ -1030,6 +1181,7 @@ void main() {
   float d = (change(vUv) * 2.0
     + change(beside(vec2(-1.0, 0.0))) + change(beside(vec2(1.0, 0.0)))
     + change(beside(vec2(0.0, -1.0))) + change(beside(vec2(0.0, 1.0)))) / 6.0;
+  if (uLinedUp > 0.5) d = changed(vUv);
   d *= smoothstep(0.006, 0.024, abs(d));
   // Centred on 128/255, a value the channel can hold exactly: a plain half
   // rounds to one side, and the "flat" grey would then lean that way.
@@ -1208,6 +1360,7 @@ export const FILTERS: readonly FilterDefinition[] = [
     supportsPhoto: true,
     supportsVideo: true,
     state: MOTION_STATE,
+    asksChange: true,
     /*
      * THE GAP THE V1 AUDIT CALLED "Motion-C: V1's real Motion (dimmed scene +
      * threshold mask) has NO V2 equivalent."
@@ -1262,9 +1415,12 @@ void main() {
     // tuning, not a measurement. Corrected for the delivered rate, so 60 fps
     // reads the same; reaching further back lowers it (render/motion-compare.ts).
     state: SPEED_STATE,
-    fragment: HEADER + `void main() {
+    asksChange: true,
+    detailFrom: 'r',
+    detailGain: 5,
+    fragment: HEADER + DETAIL + `void main() {
   float s = texture2D(uState, vUv).r;
-  gl_FragColor = vec4(present(texture2D(uRamp, vec2(s, 0.5)).rgb, vUv), 1.0);
+  gl_FragColor = vec4(present(withDetail(texture2D(uRamp, vec2(s, 0.5)).rgb, s), vUv), 1.0);
 }`
   },
   {
@@ -1280,16 +1436,16 @@ void main() {
     // 0.94 — about half a second to half brightness at 30 fps. The trail
     // itself lives in the state texture at ANALYSIS resolution; the
     // legacy app's constant-memory trail buffer, made a shader.
-    state: HEADER + `void main() {
-  float now = luma(texture2D(uFrame, vUv).rgb);
-  float before = luma(texture2D(uPrevious, vUv).rgb);
-  float change = clamp(abs(now - before) * 4.0, 0.0, 1.0);
+    asksChange: true,
+    state: HEADER + CHANGED + `void main() {
+  float change = clamp(abs(changed(vUv)) * 4.0, 0.0, 1.0);
   float t = max(change, texture2D(uState, vUv).r * 0.94);
   gl_FragColor = vec4(t, t, t, 1.0);
 }`,
-    fragment: HEADER + `void main() {
+    detailFrom: 'r',
+    fragment: HEADER + DETAIL + `void main() {
   float t = texture2D(uState, vUv).r;
-  gl_FragColor = vec4(present(texture2D(uRamp, vec2(t, 0.5)).rgb, vUv), 1.0);
+  gl_FragColor = vec4(present(withDetail(texture2D(uRamp, vec2(t, 0.5)).rgb, t), vUv), 1.0);
 }`
   },
   {
@@ -1305,6 +1461,7 @@ void main() {
     // carved by exactly as far as it went. Same easing as Emboss, for the same
     // reason: faint things keep their gain.
     state: MOTION_EMBOSS_STATE,
+    asksChange: true,
     fragment: HEADER + MIDDLE_GREY + `void main() {
   float slope = (texture2D(uState, vUv).r - MIDDLE_GREY) * 10.0;
   float lit = 0.5 + 0.5 * slope / (1.0 + abs(slope));
@@ -1923,14 +2080,16 @@ void main() {
      * fragment shader cannot do.
      */
     state: FLOW_STATE,
-    fragment: HEADER + `vec3 hueWheel(float h) {
+    asksChange: true,
+    detailFrom: 'g',
+    fragment: HEADER + DETAIL + `vec3 hueWheel(float h) {
   vec3 p = abs(fract(vec3(h) + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
   return clamp(p - 1.0, 0.0, 1.0);
 }
 
 void main() {
   vec2 field = texture2D(uState, vUv).rg;
-  gl_FragColor = vec4(present(hueWheel(field.r) * field.g, vUv), 1.0);
+  gl_FragColor = vec4(present(withDetail(hueWheel(field.r) * field.g, field.g), vUv), 1.0);
 }`
   },
   {

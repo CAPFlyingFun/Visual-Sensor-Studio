@@ -176,6 +176,26 @@ Speed is corrected for the frame rate the camera delivers, so the same movement
 reads the same at 30 and 60 fps. Its brightest colour means something slower as
 the gap gets longer, and the note says what.
 
+### Seeing the thing rather than a glow
+
+Motion used to be measured on a grid 384 pixels across and stretched over the
+screen. Filters that compare frames or learn a room now use 768 (576 at 16 back,
+to keep the stored frames under about 30 MB). Speeds are still stated on the
+384 grid, so finer is sharper and not faster.
+
+With Steady on, a spot only counts as changed if its brightness is outside what
+the older frame had around that spot, plus a quarter of that range. Fine texture
+such as dead leaves reads differently on a grid when it shifts by half a square,
+though nothing in it moved, and this is what tells the two apart.
+
+**Detail** (Trails, Speed, Flow) uses the motion as a light: the scene is dimmed
+and whatever moves is shown as the camera saw it, with some of the filter's
+colour over it.
+
+Recorded clips have one trap the live camera does not. Video compression redraws
+the whole picture every so often (every 32 frames on an iPhone clip), and motion
+filters see that as a faint twitch everywhere.
+
 ## Emboss, Motion Emboss and Blip
 
 **Emboss** draws the slope of the picture's brightness, lit from the top left.

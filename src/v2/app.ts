@@ -81,7 +81,8 @@ import {
   FRAME_AVERAGE_LEVELS, NOMINAL_FPS, conversionNote, frameAverageById, framesForLevel
 } from './render/frame-average.js';
 import {
-  COMPARE_LEVELS, backForFilter, backForLevel, blipNote, compareById, compareNote, speedScaleNote
+  COMPARE_LEVELS, backForFilter, backForLevel, blipNote, compareById, compareNote,
+  motionGrid, speedScaleNote
 } from './render/motion-compare.js';
 import {
   ZEBRA_LEVELS, PEAKING_LEVELS, peakingById, peakingThreshold, zebraById, zebraThreshold
@@ -145,9 +146,22 @@ function measureViewfinder(): { width: number; height: number; shortSide: number
  * inline in refreshGeometry until the import needed to resolve rows for a
  * file rather than for the stream.
  */
+/**
+ * How fine a grid the active filter is measured on. Finer for the ones that
+ * compare with an older frame or a learned room, where it is what makes small
+ * moving things visible; the rest keep the one they were tuned on.
+ */
+function analysisGrid(): number {
+  const { activeFilter, compareWith } = readState();
+  const filter = filterById(activeFilter);
+  if (!readsOlderFrame(filter) && !filter?.learnsBackground) return DEFAULT_GEOMETRY_INPUTS.analysisShortSide;
+  return motionGrid(readsOlderFrame(filter) ? backForFilter(compareWith, filter?.needsMiddle === true) : 1);
+}
+
 function geometryInputs(): GeometryInputs {
   return {
     ...DEFAULT_GEOMETRY_INPUTS,
+    analysisShortSide: analysisGrid(),
     previewBoxShortSide: measureViewfinder().shortSide,
     // The chosen tier is the eyes-open trade; its record policy rides
     // along rather than a second opinion being formed here.
@@ -373,10 +387,14 @@ function measureCensuses(
 
 /** Compare with and Steady, handed to the renderer as the active filter reads them. */
 function setComparison(): void {
-  const { activeFilter, compareWith, steady } = readState();
+  const { activeFilter, compareWith, steady, detail } = readState();
+  renderer.setDetail(detail);
   renderer.setComparison(
     backForFilter(compareWith, filterById(activeFilter)?.needsMiddle === true), steady);
 }
+
+/** The grid the current geometry was resolved for. */
+let geometryGrid = 0;
 
 function renderPreview(now: number): void {
   const { source, geometry, activeFilter, recording } = readState();
@@ -385,7 +403,10 @@ function renderPreview(now: number): void {
   // source at the delivery site. The status subscription can record the
   // negotiated size before the first frame arrives, and a "did it change?"
   // check there would then never fire at all (it didn't; measured).
-  if (!geometry || geometry.source.width !== source.width || geometry.source.height !== source.height) {
+  const grid = analysisGrid();
+  if (!geometry || geometry.source.width !== source.width || geometry.source.height !== source.height
+    || grid !== geometryGrid) {
+    geometryGrid = grid;
     refreshGeometry();
   }
   const resolved = readState().geometry;
@@ -1502,6 +1523,7 @@ const RETICLE_STORE_KEY = 'vss.v2.reticle.v1';
 const FRAME_AVERAGE_STORE_KEY = 'vss.v2.frameAverage.v1';
 const COMPARE_STORE_KEY = 'vss.v2.compareWith.v1';
 const STEADY_PICTURE_STORE_KEY = 'vss.v2.steadyPicture.v1';
+const DETAIL_STORE_KEY = 'vss.v2.motionDetail.v1';
 const ZEBRA_STORE_KEY = 'vss.v2.zebra.v1';
 const PEAKING_STORE_KEY = 'vss.v2.peaking.v1';
 
@@ -1597,6 +1619,12 @@ function buildMotionPanel(): void {
     const on = !readState().steady;
     updateState({ steady: on });
     remember(STEADY_PICTURE_STORE_KEY, on ? '1' : '0');
+    renderMotionPanel();
+  });
+  byId('v2MotionDetail').addEventListener('click', () => {
+    const on = !readState().detail;
+    updateState({ detail: on });
+    remember(DETAIL_STORE_KEY, on ? '1' : '0');
     renderMotionPanel();
   });
 }
@@ -3545,10 +3573,12 @@ function renderMotionPanel(): void {
     }
   }
   const scale = activeFilter === 'speed' && geometry
-    ? ` ${speedScaleNote(backForLevel(compareWith), geometry.analysis.width)}` : '';
+    ? ` ${speedScaleNote(backForLevel(compareWith), geometry.analysis)}` : '';
   setText('v2CompareNote', filter?.needsShapes ? shapesNote() : filter?.needsMiddle
     ? blipNote(compareWith, deliveredFps) : compareNote(compareWith, deliveredFps) + scale);
   byId('v2SteadyPicture').setAttribute('aria-pressed', String(steady));
+  byId('v2MotionDetail').hidden = !filter?.detailFrom;
+  byId('v2MotionDetail').setAttribute('aria-pressed', String(readState().detail));
   setText('v2SteadyPictureNote', steadyNote(steady));
 }
 
@@ -6935,7 +6965,10 @@ try {
   if (averaging && frameAverageById(averaging)) updateState({ frameAverage: averaging });
   const compare = localStorage.getItem(COMPARE_STORE_KEY);
   if (compare && compareById(compare)) updateState({ compareWith: compare });
-  updateState({ steady: localStorage.getItem(STEADY_PICTURE_STORE_KEY) === '1' });
+  updateState({
+    steady: localStorage.getItem(STEADY_PICTURE_STORE_KEY) === '1',
+    detail: localStorage.getItem(DETAIL_STORE_KEY) === '1'
+  });
   const stripes = localStorage.getItem(ZEBRA_STORE_KEY);
   if (stripes && zebraById(stripes)) updateState({ zebra: stripes });
   const peak = localStorage.getItem(PEAKING_STORE_KEY);
