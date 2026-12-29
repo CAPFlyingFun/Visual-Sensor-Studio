@@ -214,6 +214,8 @@
       radial-gradient(circle at 44% 44%, #f2f5f7 0 36%, transparent 37%),
       radial-gradient(circle at 56% 56%, #2c3136 0 36%, #7f858b 37%); }
     .thumb-motionemboss { background: linear-gradient(105deg, #7f858b 0 44%, #f2f5f7 46% 52%, #7f858b 54% 62%, #2c3136 64% 70%, #7f858b 72%); }
+    .thumb-keepshape { background: radial-gradient(ellipse 26% 20% at 34% 62%, #8a1a8a 0 98%, transparent),
+      radial-gradient(ellipse 16% 13% at 74% 34%, #ffb02a 0 98%, transparent), #161c22; }
     .thumb-blip { background: radial-gradient(circle at 20% 66%, #d9341a 0 7%, transparent 8%),
       radial-gradient(circle at 50% 48%, #ffbf1a 0 8%, transparent 9%),
       radial-gradient(circle at 80% 30%, #fff 0 9%, transparent 10%), #12181f; }
@@ -707,7 +709,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.114.0</span>
+      <span class="pill" id="v2Badge">v0.115.0</span>
     </span>
   </header>
 
@@ -892,7 +894,7 @@
                is set by watching the picture change. -->
           <div class="motion-panel" id="v2MotionPanel" hidden>
             <div class="motion-row">
-              <span>Compare with</span>
+              <span id="v2CompareTitle">Compare with</span>
               <button type="button" class="btn" id="v2SteadyPicture" aria-pressed="false">🤚 Steady</button>
             </div>
             <div class="zoom guides" id="v2CompareRow" aria-label="Compare with"></div>

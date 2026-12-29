@@ -183,8 +183,8 @@ float ch_chromaEdge(vec2 uv) {
       // standing against reads nothing, however bright the wall is.
       return `float ch_novelty(vec2 uv) {
   float now = luma(texture2D(uFrame, uv).rgb);
-  float background = luma(texture2D(uState, uv).rgb);
-  return abs(now - background) * 255.0;
+  float background = luma(texture2D(uState, placed(uv)).rgb);
+  return abs(now - background) * 255.0 * known(uv);
 }`;
     case 'speed':
       // The Speed state holds normal flow / 8, already stated as it would be at
@@ -784,6 +784,7 @@ ${grid ? `  // THE RULING, OVER EVERYTHING. Drawn in the ramp's brightest colour
     state: stateful[0] === 'speed' ? SPEED_STATE
       : stateful[0] === 'age' ? AGE_STATE
         : stateful[0] === 'novelty' ? NOVELTY_STATE : undefined,
+    learnsBackground: stateful[0] === 'novelty',
     ramp: lensRampRgba(lens),
     rampKey: JSON.stringify(lens.stops),
     lens,

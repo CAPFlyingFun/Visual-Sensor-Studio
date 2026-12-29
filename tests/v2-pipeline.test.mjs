@@ -596,7 +596,7 @@ test('FILTERS is the one list: unique ids, honest metadata, real shaders', () =>
   }
   assert.deepEqual(FILTERS.map((f) => f.id),
     ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip',
-     'chrono', 'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
+     'keepshape', 'chrono', 'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
   // Milestone D's second stage: Speed and Trails carry their memory in a
   // state pass, at ANALYSIS resolution, and decline stills like Motion.
   for (const id of ['speed', 'trails']) {
@@ -1507,8 +1507,10 @@ test('averaging changes the picture every pass sees, not any one filter', () => 
   assert.match(renderer, /private get sourceTexture\(\)/);
   assert.equal((renderer.match(/gl\.bindTexture\(gl\.TEXTURE_2D, this\.sourceTexture\)/g) ?? []).length, 2,
     'display and history read the same picture');
-  assert.match(renderer, /gl\.bindTexture\(gl\.TEXTURE_2D, this\.measured \? this\.softTexture : this\.sourceTexture\);/,
+  assert.match(renderer, /: this\.measured \? this\.softTexture : this\.sourceTexture\);/,
     'and so does the state pass, as itself or as the soft copy Steady made');
+  assert.match(renderer, /this\.lineUp\(this\.softTexture, undoMove\(move\), width, height, size, this\.anchoredTexture\)/,
+    'or that same copy laid where a learned background is');
   assert.match(renderer, /draw\(this\.sourceTexture, this\.softTexture, size\.width, size\.height\)/,
     'and the soft copy is a copy of that same picture');
   // The average pass is offscreen: flipping here would average each frame
@@ -2696,12 +2698,14 @@ test('Background reuses the learned model the novelty channel already uses', () 
   // A mask survives being magnified; a subtraction does not.
   assert.match(NOVELTY_STATE, /clamp\(length\(now - background\) \* 2\.2, 0\.0, 1\.0\)/,
     'the model publishes the departure it implies');
-  assert.match(body, /texture2D\(uState, vUv\)\.a/, 'and the display reads it rather than recomputing');
+  assert.match(body, /texture2D\(uState, placed\(vUv\)\)\.a/, 'and the display reads it rather than recomputing');
   assert.ok(!body.includes('length(scene - background)'), 'no cross-resolution subtraction');
   assert.match(body, /mix\(scene \* BELONGS, scene, lit\)/, 'what belongs is dimmed, not erased');
   // ch_novelty reads only .rgb, so carrying this in alpha costs it nothing.
   const lensShader = readFileSync(new URL('../src/v2/filters/lens-shader.ts', import.meta.url), 'utf8');
-  assert.match(lensShader, /luma\(texture2D\(uState, uv\)\.rgb\)/);
+  // Read where the memory is anchored, which is the same spot unless Steady
+  // has let the phone drift from it.
+  assert.match(lensShader, /luma\(texture2D\(uState, placed\(uv\)\)\.rgb\)/);
 
   // NOT temporal, and that is the entire point: comparing adjacent frames is
   // what Motion does, and what this exists to avoid — a slow mover almost

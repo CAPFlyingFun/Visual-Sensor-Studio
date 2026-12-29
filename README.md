@@ -193,6 +193,30 @@ in both. Something that stays, leaves or creeps matches one end or the other. A
 mark fades over two seconds. The picture it is judging is half the gap old, so
 the mark appears a moment late. It cannot see something that no frame caught.
 
+## Keep Shape, and a background that holds still
+
+Comparing two frames only ever finds a moving thing's edges: the middle of a
+black cat looks like the middle of a black cat did a moment ago. **Keep Shape**
+learns the room instead, finds everything that does not match it, fills the
+holes, and paints each whole thing one colour by how fast it crosses the
+picture. The following is done by the same tracker V1 uses.
+
+- Start with the room in view, not the thing. A thing that is there from the
+  start is learned as room, and shows only at its edges until it has moved off
+  the spot. The empty spot it leaves is recognised and learned again.
+- Something that stops for about three seconds fades back into the room.
+- Two things that touch are one thing until they part.
+- The speed is across the picture. Nothing here knows how far away a thing is.
+
+**Steady for a learned background** (Keep Shape, Background, and lenses that use
+"Not normally here") works differently from Steady for frame comparisons. The
+memory stays anchored and each new frame is laid onto it, because a memory
+shifted a fraction of a pixel thirty times a second would blur itself away. When
+the phone has drifted about a tenth of the picture the memory is moved once. If
+the picture cannot be placed for a while, the room is learned again.
+
+Compare with is hidden for these, because they do not compare with any one frame.
+
 ## Frame rate and resolution share one set of modes
 
 A camera does not have independent frame-rate and resolution dials. It has a

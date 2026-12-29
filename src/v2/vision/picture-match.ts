@@ -347,3 +347,18 @@ export function thenMove(near: PictureMove, far: PictureMove): PictureMove {
     dy: fr * near.dy + fi * near.dx + far.dy
   };
 }
+
+/** The same move the other way: from a spot in the old picture to the new one. */
+export function undoMove(move: PictureMove): PictureMove {
+  const kr = 1 + move.scale;
+  const ki = move.turn;
+  const size = kr * kr + ki * ki;
+  const ir = kr / size;
+  const ii = -ki / size;
+  return {
+    scale: ir - 1,
+    turn: ii,
+    dx: -(ir * move.dx - ii * move.dy),
+    dy: -(ir * move.dy + ii * move.dx)
+  };
+}

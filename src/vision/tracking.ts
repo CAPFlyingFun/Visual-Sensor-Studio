@@ -27,6 +27,8 @@ export interface Blob {
   centerY: number;
   /** Pixels above threshold in this component. */
   area: number;
+  /** This component's number in the label map, when one was asked for. */
+  label?: number;
 }
 
 export interface TrackPoint {
@@ -55,6 +57,8 @@ export interface TrackedObject {
   lastSeen: number;
   /** Consecutive updates with no matching blob. */
   missedFrames: number;
+  /** Its number in the tracker's `labels` this update; 0 while it is only assumed to be there. */
+  label: number;
   /** Recent positions, oldest first. Bounded. */
   trail: TrackPoint[];
 }
@@ -95,7 +99,7 @@ export function findBlobs(
   width: number,
   height: number,
   options: TrackerOptions = {},
-  scratch?: { visited: Uint8Array; stack: Int32Array }
+  scratch?: { visited: Uint8Array; stack: Int32Array; labels?: Int32Array }
 ): Blob[] {
   const threshold = options.threshold ?? DEFAULTS.threshold;
   const minBlobArea = options.minBlobArea ?? DEFAULTS.minBlobArea;
@@ -109,6 +113,10 @@ export function findBlobs(
   const stack = scratch && scratch.stack.length >= count
     ? scratch.stack
     : new Int32Array(count);
+
+  const labels = scratch?.labels && scratch.labels.length === count ? scratch.labels : null;
+  labels?.fill(0);
+  let label = 0;
 
   const blobs: Blob[] = [];
 
@@ -126,9 +134,11 @@ export function findBlobs(
     let sumX = 0;
     let sumY = 0;
     let area = 0;
+    label++;
 
     while (top > 0) {
       const index = stack[--top];
+      if (labels) labels[index] = label;
       const x = index % width;
       const y = (index / width) | 0;
 
@@ -161,7 +171,7 @@ export function findBlobs(
     }
 
     if (area >= minBlobArea) {
-      blobs.push({ minX, minY, maxX, maxY, centerX: sumX / area, centerY: sumY / area, area });
+      blobs.push({ minX, minY, maxX, maxY, centerX: sumX / area, centerY: sumY / area, area, label });
     }
   }
 
@@ -173,7 +183,7 @@ export class ObjectTracker {
   private tracks: TrackedObject[] = [];
   private nextId = 1;
   private lastUpdate = 0;
-  private scratch: { visited: Uint8Array; stack: Int32Array } | undefined;
+  private scratch: { visited: Uint8Array; stack: Int32Array; labels: Int32Array } | undefined;
 
   constructor(options: TrackerOptions = {}) {
     this.options = { ...DEFAULTS, ...options };
@@ -182,6 +192,9 @@ export class ObjectTracker {
   get objects(): readonly TrackedObject[] {
     return this.tracks;
   }
+
+  /** Which component each pixel of the last mask fell in; 0 is none. */
+  get labels(): Int32Array | null { return this.scratch?.labels ?? null; }
 
   /** Fastest current track, in analysis-frame px/sec. */
   get fastestSpeed(): number {
@@ -206,7 +219,11 @@ export class ObjectTracker {
   update(mask: ArrayLike<number>, width: number, height: number, now: number): readonly TrackedObject[] {
     const count = width * height;
     if (!this.scratch || this.scratch.visited.length !== count) {
-      this.scratch = { visited: new Uint8Array(count), stack: new Int32Array(Math.max(1, count)) };
+      this.scratch = {
+        visited: new Uint8Array(count),
+        stack: new Int32Array(Math.max(1, count)),
+        labels: new Int32Array(count)
+      };
     }
 
     const blobs = findBlobs(mask, width, height, this.options, this.scratch);
@@ -248,6 +265,7 @@ export class ObjectTracker {
       }
 
       track.missedFrames++;
+      track.label = 0;
       track.confidence = Math.max(0, track.confidence - 0.16);
       if (track.missedFrames <= this.options.maxMissedFrames && track.confidence > 0.08) {
         // Coast on the last velocity so a brief occlusion does not restart
@@ -292,6 +310,7 @@ export class ObjectTracker {
     track.speedPxPerSec = Math.hypot(track.velocityX, track.velocityY);
     track.directionDeg = (Math.atan2(track.velocityY, track.velocityX) * 180) / Math.PI;
     track.missedFrames = 0;
+    track.label = blob.label ?? 0;
     track.confidence = Math.min(1, track.confidence + 0.12);
     track.lastSeen = now;
     track.ageSec = (now - track.firstSeen) / 1000;
@@ -316,6 +335,7 @@ export class ObjectTracker {
       firstSeen: now,
       lastSeen: now,
       missedFrames: 0,
+      label: blob.label ?? 0,
       trail: []
     };
     this.pushTrail(track, now);

@@ -33,6 +33,14 @@ export interface FilterDefinition {
    * least two frames kept, and lines up with this frame like uPrevious does.
    */
   needsMiddle?: boolean;
+  /**
+   * Its state is a LEARNED BACKGROUND that a moving hand would smear, so with
+   * Steady on the renderer keeps that memory anchored in place and lays each
+   * frame onto it. The display pass must read uState through placed().
+   */
+  learnsBackground?: boolean;
+  /** Reads uShapes: whole objects found and followed by vision/shapes.ts. */
+  needsShapes?: boolean;
   /** Fragment shader; samples uFrame, may read uTexel, uRamp, uPrevious, uState. */
   fragment: string;
   /**
@@ -119,6 +127,25 @@ uniform sampler2D uMiddle;
 uniform sampler2D uState;
 uniform vec2 uTexel;
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+/*
+ * WHERE A SPOT OF THE PICTURE SITS IN AN ANCHORED MEMORY. With Steady on, a
+ * learned background stays where it was learned while the phone drifts, so
+ * reading it at the pixel's own position would read the wrong place. All zeros,
+ * which is what every other filter gets, is the same spot.
+ */
+uniform vec4 uPlace;
+uniform float uPlaceAspect;
+vec2 placed(vec2 uv) {
+  vec2 c = uv - 0.5;
+  return uv + uPlace.zw + vec2(uPlace.x * c.x - uPlace.y * c.y / max(uPlaceAspect, 0.01),
+    uPlace.y * c.x * uPlaceAspect + uPlace.x * c.y);
+}
+/** 0 where the memory has never seen this spot. */
+float known(vec2 uv) {
+  vec2 at = placed(uv);
+  return step(0.0, at.x) * step(at.x, 1.0) * step(0.0, at.y) * step(at.y, 1.0);
+}
 
 /*
  * THE SOBEL, ONCE (Rule 4).
@@ -620,7 +647,8 @@ void main() { gl_FragColor = vec4(texture2D(uFrame, vUv).rgb * uAmplify, 1.0); }
  *
  * WARP lays the old frame where the new one is. Past its edge there is no old
  * picture, so the new one is used there and that strip reads as no change:
- * the honest answer, since nothing is known about it.
+ * the honest answer, since nothing is known about it. ALPHA says which is
+ * which, for a learned background that must not learn from the made-up strip.
  *
  * highp, because at mediump a position in the picture is only good to about a
  * fifth of an analysis pixel, which is the size of the thing being corrected.
@@ -646,6 +674,26 @@ void main() {
   gl_FragColor = vec4(sum / 16.0, 1.0);
 }`;
 
+/**
+ * What Keep Shape needs to know about each cell: its colour now, and in alpha
+ * how much of it does not match the room. uPrevious is the learned background.
+ * The room's own colour is a second read, through SOFT.
+ */
+export const CELLS_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform sampler2D uPrevious;
+uniform vec2 uTexel;
+void main() {
+  vec4 sum = vec4(0.0);
+  for (int y = 0; y < 4; y++) {
+    for (int x = 0; x < 4; x++) {
+      vec2 at = vUv + (vec2(float(x), float(y)) - 1.5) * 0.25 * uTexel;
+      sum += vec4(texture2D(uFrame, at).rgb, texture2D(uPrevious, at).a);
+    }
+  }
+  gl_FragColor = sum / 16.0;
+}`;
+
 export const WARP_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
 uniform sampler2D uFrame;
 uniform sampler2D uPrevious;
@@ -658,7 +706,7 @@ void main() {
     uMove.x * c.x - uMove.y * c.y / uAspect,
     uMove.y * c.x * uAspect + uMove.x * c.y);
   float inside = step(0.0, src.x) * step(src.x, 1.0) * step(0.0, src.y) * step(src.y, 1.0);
-  gl_FragColor = vec4(mix(texture2D(uFrame, vUv).rgb, texture2D(uPrevious, src).rgb, inside), 1.0);
+  gl_FragColor = vec4(mix(texture2D(uFrame, vUv).rgb, texture2D(uPrevious, src).rgb, inside), inside);
 }`;
 
 export const AVERAGE_FRAGMENT = `precision mediump float;
@@ -712,6 +760,28 @@ void main() {
 }`;
 
 /**
+ * A neighbouring spot, kept inside the picture. Past the border each texture
+ * repeats its OWN last pixel, and the camera frame's is a quarter the size of
+ * an older frame's, so the two disagreed along the edge of a still picture.
+ */
+const NEIGHBOUR = `vec2 beside(vec2 offset) {
+  return clamp(vUv + offset * uTexel, uTexel * 0.5, 1.0 - uTexel * 0.5);
+}
+`;
+
+/** The darkest and brightest of a spot and its four neighbours, per channel. */
+const RANGE = NEIGHBOUR + `void range(sampler2D frame, out vec3 low, out vec3 high) {
+  vec3 c = texture2D(frame, vUv).rgb;
+  vec3 l = texture2D(frame, beside(vec2(-1.0, 0.0))).rgb;
+  vec3 r = texture2D(frame, beside(vec2(1.0, 0.0))).rgb;
+  vec3 u = texture2D(frame, beside(vec2(0.0, -1.0))).rgb;
+  vec3 d = texture2D(frame, beside(vec2(0.0, 1.0))).rgb;
+  low = min(c, min(min(l, r), min(u, d)));
+  high = max(c, max(max(l, r), max(u, d)));
+}
+`;
+
+/**
  * NOVELTY — a slowly learned background, so the display pass can ask how far
  * this pixel departs from what is normally here.
  *
@@ -721,8 +791,10 @@ void main() {
  * whole, and only then does it start blending slowly. A genuinely black scene
  * re-primes every frame, which costs nothing: it has no novelty to report.
  */
-export const NOVELTY_STATE = HEADER + `void main() {
-  vec3 now = texture2D(uFrame, vUv).rgb;
+export const NOVELTY_STATE = HEADER + RANGE + `uniform float uAnchored;
+void main() {
+  vec4 seen = texture2D(uFrame, vUv);
+  vec3 now = seen.rgb;
   vec3 background = texture2D(uState, vUv).rgb;
   float learned = step(0.004, luma(background));
   vec3 next = mix(now, mix(background, now, 0.02), learned);
@@ -738,7 +810,19 @@ export const NOVELTY_STATE = HEADER + `void main() {
   // survive; a subtraction is not.
   //
   // ch_novelty reads only .rgb, so this costs the lens channel nothing.
-  gl_FragColor = vec4(next, clamp(length(now - background) * 2.2, 0.0, 1.0));
+  float departure = clamp(length(now - background) * 2.2, 0.0, 1.0);
+  if (uAnchored > 0.5) {
+    // LAID ON BY HAND, SO IT IS GOOD TO ABOUT HALF A PIXEL. A sharp edge half a
+    // pixel out differs from itself, so what is asked is whether this colour is
+    // anywhere among the background's neighbours, not only exactly here.
+    vec3 low, high;
+    range(uState, low, high);
+    departure = clamp(length(now - clamp(now, low, high)) * 2.2, 0.0, 1.0) * learned;
+    // Off the edge of the frame nothing was seen, so nothing is learned there.
+    next = mix(background, next, seen.a);
+    departure *= seen.a;
+  }
+  gl_FragColor = vec4(next, departure);
 }`;
 
 /**
@@ -936,15 +1020,6 @@ void main() {
  * over a small cross and gated, so sensor grain leaves the grey flat instead of
  * covering it in sand.
  */
-/**
- * A neighbouring spot, kept inside the picture. Past the border each texture
- * repeats its OWN last pixel, and the camera frame's is a quarter the size of
- * an older frame's, so the two disagreed along the edge of a still picture.
- */
-const NEIGHBOUR = `vec2 beside(vec2 offset) {
-  return clamp(vUv + offset * uTexel, uTexel * 0.5, 1.0 - uTexel * 0.5);
-}
-`;
 const MIDDLE_GREY = 'const float MIDDLE_GREY = 128.0 / 255.0;\n';
 
 export const MOTION_EMBOSS_STATE = HEADER + MIDDLE_GREY + NEIGHBOUR + `float change(vec2 uv) {
@@ -985,21 +1060,10 @@ void main() {
  * THE MARK IS HELD FOR TWO SECONDS, by the clock rather than by frames, because
  * a mark that lasts one frame is as easy to miss as the thing itself.
  */
-export const BLIP_STATE = HEADER + NEIGHBOUR + `uniform float uFps;
+export const BLIP_STATE = HEADER + RANGE + `uniform float uFps;
 const float FLOOR = 0.05;
 const float SURE = 0.12;
 const float HOLD_SECONDS = 2.0;
-
-/** The darkest and brightest of a spot and its four neighbours, per channel. */
-void range(sampler2D frame, out vec3 low, out vec3 high) {
-  vec3 c = texture2D(frame, vUv).rgb;
-  vec3 l = texture2D(frame, beside(vec2(-1.0, 0.0))).rgb;
-  vec3 r = texture2D(frame, beside(vec2(1.0, 0.0))).rgb;
-  vec3 u = texture2D(frame, beside(vec2(0.0, -1.0))).rgb;
-  vec3 d = texture2D(frame, beside(vec2(0.0, 1.0))).rgb;
-  low = min(c, min(min(l, r), min(u, d)));
-  high = max(c, max(max(l, r), max(u, d)));
-}
 
 void main() {
   vec3 middle = (texture2D(uMiddle, vUv).rgb * 2.0
@@ -1019,6 +1083,47 @@ void main() {
   float fade = 1.0 / (HOLD_SECONDS * (uFps > 1.0 ? uFps : 30.0));
   float held = max(mark, texture2D(uState, vUv).r - fade);
   gl_FragColor = vec4(held, held, held, 1.0);
+}`;
+
+/**
+ * KEEP SHAPE'S BACKGROUND, learned so that a moving thing stays out of it.
+ *
+ * Joshua, 2026-12-29: "tracking an object that tries to keep the shape".
+ *
+ * Every frame comparison sees a moving thing's EDGES, because the middle of a
+ * black cat looks the same as the middle of a black cat did a moment ago. The
+ * whole cat can only be told from the ROOM, so the room has to be known.
+ *
+ * THREE SPEEDS OF LEARNING. What matches is refreshed quickly, so the light can
+ * change. What differs is learned very slowly, or a slow cat would sink into the
+ * floor it is crossing. What vision/shapes.ts reports as having stopped is
+ * learned fast: a parked thing is furniture, and so is the patch of floor that
+ * was hidden under something when the learning began.
+ *
+ * ROUNDED WITH DICE. One slow step is far less than one of the 255 levels a
+ * channel holds, and ordinary rounding throws it away every single time, so the
+ * background would never move at all. Rounding up as often as the lost fraction
+ * says makes the average come out right.
+ */
+export const SHAPE_STATE = HEADER + RANGE + `uniform sampler2D uShapes;
+uniform float uFps;
+uniform float uTick;
+void main() {
+  vec4 seen = texture2D(uFrame, vUv);
+  vec3 now = seen.rgb;
+  vec3 background = texture2D(uState, vUv).rgb;
+  float learned = step(0.004, luma(background));
+  vec3 low, high;
+  range(uState, low, high);
+  vec3 away = abs(now - clamp(now, low, high));
+  float departs = smoothstep(0.045, 0.11, max(away.r, max(away.g, away.b)));
+  float stopped = texture2D(uShapes, vUv).g;
+  float rate = mix(mix(0.04, 0.002, departs), 0.2, stopped);
+  rate = min(1.0, rate * 30.0 / (uFps > 1.0 ? uFps : 30.0));
+  vec3 next = mix(background, now, rate) * 255.0;
+  next = floor(next + hash(vUv / uTexel + vec2(uTick * 7.13, uTick * 3.71))) / 255.0;
+  next = mix(background, mix(now, next, learned), seen.a);
+  gl_FragColor = vec4(next, departs * learned * seen.a);
 }`;
 
 export const AMPLIFY_STATE = HEADER + `const float FAST = 0.5;
@@ -1223,6 +1328,39 @@ void main() {
   vec3 hot = mix(vec3(0.85, 0.10, 0.05), vec3(1.0, 0.75, 0.10), smoothstep(0.1, 0.6, held));
   hot = mix(hot, vec3(1.0), smoothstep(0.7, 1.0, held));
   gl_FragColor = vec4(present(mix(vec3(base), hot, smoothstep(0.02, 0.25, held)), vUv), 1.0);
+}`
+  },
+  {
+    id: 'keepshape',
+    note: 'Whole moving things in one colour each, by how fast they cross the picture: purple is slow, yellow is fast. It learns the room first, so start with the room, not the thing, in view. Something that stops for about three seconds fades back into the room.',
+    name: 'Keep Shape',
+    family: 'motion',
+    // NOT temporal: it never reads the frame before. It compares with a room it
+    // has learned, which is what lets it see the middle of a thing.
+    temporal: false,
+    learnsBackground: true,
+    needsShapes: true,
+    supportsPhoto: true,
+    supportsVideo: true,
+    state: SHAPE_STATE,
+    /*
+     * TWO MASKS, because each is right where the other is wrong. The fine one is
+     * what differs from the room, sharp but full of holes wherever the thing
+     * happens to match what is behind it. The coarse one is the tracker's, with
+     * its holes filled, and has no sharp edges to offer. The colour comes from
+     * the tracker, so all of one thing is one colour.
+     */
+    fragment: HEADER + `uniform sampler2D uShapes;
+void main() {
+  vec3 scene = texture2D(uFrame, vUv).rgb;
+  float y = luma(scene);
+  vec2 at = placed(vUv);
+  vec4 cell = texture2D(uShapes, at);
+  float fine = smoothstep(0.35, 0.65, texture2D(uState, at).a) * smoothstep(0.4, 0.6, cell.a);
+  float whole = smoothstep(0.5, 0.65, cell.b);
+  float lit = max(fine, whole) * (1.0 - cell.g) * known(vUv);
+  vec3 tint = texture2D(uRamp, vec2(mix(0.34, 0.94, cell.r), 0.5)).rgb;
+  gl_FragColor = vec4(present(mix(vec3(y * 0.32), tint * (0.55 + 0.6 * y), lit), vUv), 1.0);
 }`
   },
   {
@@ -1814,6 +1952,7 @@ void main() {
     // black scene re-primes every frame and costs nothing, having no novelty
     // to report.
     state: NOVELTY_STATE,
+    learnsBackground: true,
     /*
      * WHY THIS IS NOT FRAME DIFFERENCE. Motion compares ADJACENT frames, so
      * anything moving slowly almost vanishes — a person creeping, a shadow
@@ -1835,7 +1974,7 @@ void main() {
   // residual — largest at every edge — and the room stayed permanently lit.
   // Distance in colour, not just brightness, because a thing can arrive at
   // the same lightness as the wall behind it and still not belong.
-  float lit = smoothstep(0.10, 0.38, texture2D(uState, vUv).a);
+  float lit = smoothstep(0.10, 0.38, texture2D(uState, placed(vUv)).a) * known(vUv);
   gl_FragColor = vec4(present(mix(scene * BELONGS, scene, lit), vUv), 1.0);
 }`
   }
@@ -1847,6 +1986,17 @@ void main() {
  * replaces this set whenever the saved lenses or the lens being edited change.
  */
 let customFilters: readonly FilterDefinition[] = [];
+
+/**
+ * Whether Compare with means anything to a filter: it does only when one of its
+ * passes reads the older frame. Asked of the shader rather than of a list, so a
+ * lens answers for whatever it was built from.
+ */
+export function readsOlderFrame(filter: FilterDefinition | null | undefined): boolean {
+  if (!filter) return false;
+  return [filter.fragment, filter.state ?? '']
+    .some((source) => source.slice(SHADER_HEADER.length).includes('uPrevious'));
+}
 
 export function setCustomFilters(filters: readonly FilterDefinition[]): void {
   customFilters = filters;

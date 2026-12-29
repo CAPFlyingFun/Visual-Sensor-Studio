@@ -61,7 +61,7 @@ import {
   DEFAULT_STREAM_TIER, STREAM_TIERS, tierAvailable, tierById
 } from './camera/stream-tiers.js';
 import {
-  FILTERS, allFilters, canReverse, filterById, isReversed, setCustomFilters,
+  FILTERS, allFilters, canReverse, filterById, readsOlderFrame, isReversed, setCustomFilters,
   setReversedFilters
 } from './filters/registry.js';
 import {
@@ -441,6 +441,7 @@ function renderPreview(now: number): void {
   setComparison();
   if (renderer.render(activeFilter, target, resolved.analysis, {
     fps: readState().deliveredFps,
+    time: now,
     histogram: { bins: histogram.bins, dominant: histogram.dominant, version: histogramVersion },
     frames,
     // NIGHT. The average only removes noise while the scene stays put, so the
@@ -692,7 +693,7 @@ async function startCamera(): Promise<void> {
 async function switchCamera(): Promise<void> {
   try {
     await camera.switchCamera();
-    renderer.forgetHistory();
+    renderer.startOver();
   } catch (error) {
     setText('v2Stage', describeCameraError(error, isStandalone()));
   }
@@ -783,7 +784,7 @@ async function chooseCamera(chosen: ListedCamera): Promise<void> {
     // Nothing is awaited before this call: the tap that got here is what lets
     // the browser start a camera at all.
     await camera.selectDevice(chosen.id);
-    renderer.forgetHistory();
+    renderer.startOver();
     startDeliveryMeter();
     const { devices } = await camera.videoInputs();
     const opened = runningCameraFrom(devices);
@@ -2852,7 +2853,9 @@ function drawImportFrame(): boolean {
   const resolved = resolveGeometry(size, geometryInputs());
   setComparison();
   if (!renderer.uploadFrame(clip)
-    || !renderer.render(activeFilter, size, resolved.analysis)) return false;
+    // The clip's own clock, so a speed is the clip's however fast it plays.
+    || !renderer.render(activeFilter, size, resolved.analysis,
+      { time: clip.currentTime * 1000 })) return false;
   // A temporal filter compares against the PREVIOUS frame, so the clip has to
   // leave one behind exactly as the delivery loop does for the camera.
   renderer.snapshotHistory(resolved.analysis);
@@ -2935,8 +2938,8 @@ function driveImport(): void {
 function startImportPlayback(): void {
   if (!importedClip || importPlaying) return;
   importPlaying = true;
-  // The frames kept so far are the camera's.
-  renderer.forgetHistory();
+  // What is remembered so far is the camera's.
+  renderer.startOver();
   byId('v2ImportPlay').textContent = '⏸ Pause';
   void importedClip.play().catch(() => { /* a refused play leaves it paused */ });
   driveImport();
@@ -2944,7 +2947,7 @@ function startImportPlayback(): void {
 
 function stopImportPlayback(): void {
   // And from here the camera draws again, over frames that were the clip's.
-  if (importPlaying) renderer.forgetHistory();
+  if (importPlaying) renderer.startOver();
   importPlaying = false;
   // Retire the loop explicitly. The generation bump covers a callback already
   // in flight; the cancels cover one merely pending.
@@ -3500,23 +3503,41 @@ function renderFrameAverage(): void {
 function steadyNote(on: boolean): string {
   if (!on) return 'Holding the phone? Steady lines the older picture up with the new one first, so your hand does not hide slow things.';
   const { verdict, travel, milliseconds } = renderer.steadyReading;
+  const learning = !readsOlderFrame(filterById(readState().activeFilter));
   const cost = milliseconds > 0 ? ` · ${milliseconds.toFixed(0)} ms a frame` : '';
   switch (verdict) {
     case 'matched': return `Cancelled ${travel.toFixed(1)} px of hand movement${cost}.`;
     case 'still': return `The picture is already lined up${cost}.`;
     case 'lost': return 'Could not line the pictures up: moving too fast, a plain surface, '
-      + `or something filling the picture${cost}. Comparing them as they came.`;
+      + `or something filling the picture${cost}. `
+      + (learning ? 'If it goes on, the room is learned again.' : 'Comparing them as they came.');
     default: return 'Waiting for an older frame.';
   }
+}
+
+/** What Keep Shape is following, in words. */
+function shapesNote(): string {
+  const reading = renderer.shapeReading;
+  if (!reading || reading.count === 0) return 'Nothing moving yet.';
+  const seconds = reading.fastest > 0.01 ? 1 / reading.fastest : 0;
+  return `${reading.count} moving ${reading.count === 1 ? 'thing' : 'things'}.`
+    + (seconds > 0 ? ` The fastest would cross the picture in ${seconds < 10 ? seconds.toFixed(1) : seconds.toFixed(0)} s.` : '');
 }
 
 let renderedCompareId = '';
 function renderMotionPanel(): void {
   const { activeFilter, compareWith, steady, deliveredFps, geometry } = readState();
   const filter = filterById(activeFilter);
-  const shown = filter?.temporal === true;
-  byId('v2MotionPanel').hidden = !shown;
-  if (!shown) return;
+  // Two controls, each shown only where it does something: a learned background
+  // compares with no particular frame, but a moving hand still blurs it.
+  const compares = readsOlderFrame(filter);
+  const steadies = compares || filter?.learnsBackground === true;
+  byId('v2MotionPanel').hidden = !steadies;
+  if (!steadies) return;
+  byId('v2CompareRow').hidden = !compares;
+  byId('v2CompareNote').hidden = !compares && !filter?.needsShapes;
+  byId('v2CompareTitle').textContent = compares ? 'Compare with'
+    : filter?.needsShapes ? 'Following' : 'Learned background';
   if (compareWith !== renderedCompareId) {
     renderedCompareId = compareWith;
     for (const button of byId('v2CompareRow').querySelectorAll<HTMLButtonElement>('[data-compare]')) {
@@ -3525,7 +3546,7 @@ function renderMotionPanel(): void {
   }
   const scale = activeFilter === 'speed' && geometry
     ? ` ${speedScaleNote(backForLevel(compareWith), geometry.analysis.width)}` : '';
-  setText('v2CompareNote', filter?.needsMiddle
+  setText('v2CompareNote', filter?.needsShapes ? shapesNote() : filter?.needsMiddle
     ? blipNote(compareWith, deliveredFps) : compareNote(compareWith, deliveredFps) + scale);
   byId('v2SteadyPicture').setAttribute('aria-pressed', String(steady));
   setText('v2SteadyPictureNote', steadyNote(steady));

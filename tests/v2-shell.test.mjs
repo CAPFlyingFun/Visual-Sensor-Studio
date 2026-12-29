@@ -621,7 +621,7 @@ test('an imported VIDEO plays through the filters and saves as a new clip', () =
   // A CLIP IS A REAL SEQUENCE, so it gets the full treatment a camera frame
   // gets: the analysis size is passed (so Speed/Trails advance their state
   // pass) and it leaves a previous frame behind for temporal filters.
-  assert.match(appTs, /renderer\.render\(activeFilter, size, resolved\.analysis\)/);
+  assert.match(appTs, /renderer\.render\(activeFilter, size, resolved\.analysis,\s*\{ time: clip\.currentTime \* 1000 \}\)/);
   assert.match(appTs, /renderer\.snapshotHistory\(resolved\.analysis\);/);
   // And so those filters are NOT refused for a clip, only for a still.
   assert.match(appTs, /function importRefusal\(filterId: string, isClip = false\): string \{/);
@@ -699,7 +699,7 @@ test('an import cannot disturb the live camera pipeline', () => {
   const renderTs = readFileSync(new URL('../src/v2/render/gl-renderer.ts', import.meta.url), 'utf8');
   assert.match(renderTs, /if \(!gl \|\| !\(frames > 1\) \|\| size\.width <= 0/,
     'averaging needs more than one frame, so a lone import render cannot advance it');
-  assert.match(renderTs, /filter\.state && stateSize\s*\? this\.advanceState\(filter, stateSize, previous, middle, extras\.fps \?\? 0\) : null/,
+  assert.match(renderTs, /const state = filter\.state && stateSize && anchored !== 'unplaced'\s*\? this\.advanceState\([^;]*: filter\.state && stateSize && this\.stateTextures \?[^;]*: null;/,
     'no stateSize means no state pass');
   // The import call site really does pass neither.
   // THE POINT IS THE ABSENT stateSize, not the argument count: an imported

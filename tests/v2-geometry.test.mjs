@@ -255,8 +255,8 @@ test('Milestone B: the GPU pipeline renders truthfully (fake device)',
         stage: document.getElementById('v2Stage').textContent
       }));
       // Built-ins first, then the starter lens a fresh device seeds, then Custom +.
-      assert.deepEqual(boot.filters.slice(0, 20),
-        ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip', 'chrono',
+      assert.deepEqual(boot.filters.slice(0, 21),
+        ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip', 'keepshape', 'chrono',
           'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify',
           'flow', 'background'],
         'the strip mirrors the FILTERS registry, in order');
@@ -3364,9 +3364,9 @@ const MOTION_LAB = `
     ctx.drawImage(room, -66 - hx, -68 - hy);
     if (thing) { ctx.fillStyle = thing.colour ?? '#eee'; ctx.fillRect(thing.x - hx, thing.y - hy, thing.w, thing.h); }
   };
-  const frame = (id, fps) => {
+  const frame = (id, fps, time) => {
     renderer.uploadFrame(source);
-    renderer.render(id, size, size, { fps });
+    renderer.render(id, size, size, { fps, time });
     const error = renderer.unavailableReason;
     const copy = document.createElement('canvas');
     copy.width = size.width; copy.height = size.height;
@@ -3649,5 +3649,92 @@ test('Emboss carves edges the way the light falls, and Motion Emboss leaves a st
       assert.ok(result.behind < 100, `darker where it left, got ${result.behind}`);
       assert.ok(Math.abs(result.away - 128) <= 1, `and nothing elsewhere, got ${result.away}`);
       await page.close();
+    });
+  });
+
+test('Steady keeps a learned background dark while the hand drifts, and keeps the visitor (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage();
+      await page.goto(`${base}/index.html`);
+      const result = await page.evaluate(`(async () => {${MOTION_LAB}
+        const mean = (data, x, y, w, h) => {
+          let sum = 0, n = 0;
+          for (let py = Math.ceil(y / 4); py < (y + h) / 4; py++) for (let px = Math.ceil(x / 4); px < (x + w) / 4; px++) {
+            const i = (py * size.width + px) * 4; sum += Math.max(data[i], data[i + 1], data[i + 2]); n++;
+          }
+          return sum / n;
+        };
+        const colour = (data, x, y, w, h) => {
+          let sum = 0, n = 0;
+          for (let py = Math.ceil(y / 4); py < (y + h) / 4; py++) for (let px = Math.ceil(x / 4); px < (x + w) / 4; px++) {
+            const i = (py * size.width + px) * 4;
+            if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 40) sum++; n++;
+          }
+          return sum / n;
+        };
+        const out = {};
+        // Drifts far enough to make the memory move with it at least once.
+        const hand = (i) => [i * 1.1 + 10 * Math.sin(i / 6), 12 * Math.sin(i / 9)];
+        for (const id of ['background', 'keepshape']) for (const steady of [false, true]) {
+          renderer.setComparison(1, steady); renderer.startOver();
+          let data, hx, hy, x;
+          for (let i = 0; i < 60; i++) {
+            [hx, hy] = hand(i);
+            x = 760 - (i - 25) * 14;
+            paint(hx, hy, i >= 25 ? { x: x, y: 420, w: 150, h: 150, colour: '#30e0e0' } : null);
+            data = frame(id, 30, 1000 + i * 33.3);
+          }
+          const read = id === 'background' ? mean : colour;
+          out[id + (steady ? ' steady' : '')] = {
+            room: read(data, 60, 640, 600, 340), thing: read(data, x - hx + 14, 434 - hy, 122, 122)
+          };
+        }
+        out.reading = renderer.steadyReading;
+        out.shapes = { count: renderer.shapeReading.count, fastest: renderer.shapeReading.fastest };
+        return out;
+      })()`);
+      assert.equal(result.unavailable, undefined);
+      const { background, 'background steady': held, keepshape: loose, 'keepshape steady': shape } = result;
+      assert.ok(held.room < background.room * 0.6,
+        `Background: the room must stay dark, ${background.room.toFixed(0)} -> ${held.room.toFixed(0)}`);
+      assert.ok(held.thing > 180, `and the visitor lit, got ${held.thing.toFixed(0)}`);
+      assert.ok(shape.thing > 0.95, `Keep Shape: the WHOLE thing, not its edges, got ${shape.thing.toFixed(2)}`);
+      assert.ok(shape.room < 0.01 && loose.room > shape.room,
+        `and none of the room, ${loose.room.toFixed(3)} -> ${shape.room.toFixed(3)}`);
+      assert.equal(result.shapes.count, 1, 'one thing is one thing');
+      // 14 source pixels a frame of 768 across, 30 times a second, less the hand.
+      assert.ok(Math.abs(result.shapes.fastest - 0.55) < 0.12,
+        `measured against the room, not the screen: ${result.shapes.fastest.toFixed(2)} widths a second`);
+      await page.close();
+    });
+  });
+
+test('Steady shows without Compare with where there is no older frame to choose (fake device)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const context = await browser.newContext({ viewport: { width: 430, height: 932 }, permissions: ['camera'] });
+      const page = await context.newPage();
+      await page.goto(`${base}/index.html`);
+      await page.waitForTimeout(300);
+      await page.click('#v2EnableCamera');
+      await page.waitForFunction(() =>
+        /\d+(\.\d+)? rendered fps/.test(document.getElementById('v2DiagPreview')?.textContent ?? ''),
+        null, { timeout: 8000 });
+      const controls = async (id) => {
+        await page.click(`#v2FilterStrip [data-filter="${id}"]`);
+        await page.waitForTimeout(500);
+        return {
+          compare: await page.locator('#v2CompareRow').isVisible(),
+          steady: await page.locator('#v2SteadyPicture').isVisible(),
+          failed: /failed/.test(await page.locator('#v2Stage').textContent())
+        };
+      };
+      assert.deepEqual(await controls('background'), { compare: false, steady: true, failed: false });
+      assert.deepEqual(await controls('keepshape'), { compare: false, steady: true, failed: false });
+      assert.match(await page.locator('#v2CompareNote').textContent(), /moving/);
+      assert.deepEqual(await controls('trails'), { compare: true, steady: true, failed: false });
+      assert.deepEqual(await controls('edges'), { compare: false, steady: false, failed: false });
+      await context.close();
     });
   });
