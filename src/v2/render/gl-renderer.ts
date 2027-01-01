@@ -13,6 +13,7 @@
  * same filters is exactly what Rule 4 exists to prevent.
  */
 
+import { DEFAULT_HIDE, hideStrengths, type HideColour } from '../vision/hide-colour.js';
 import { THERMAL_SCALE } from '../vision/thermal-colours.js';
 import {
   AVERAGE_FRAGMENT, FILTERS, NIGHT_RECOVERY_FRAGMENT, SMOOTH_FRAGMENT, SHARP_FRAGMENT,
@@ -199,6 +200,7 @@ export class GlRenderer {
   private piling = false;
   /** Ghost: how many motion-grid squares wide a spot is. 0 for whole shapes. */
   private ghostBlock = 1;
+  private hide: HideColour = DEFAULT_HIDE;
   /** Things left where they passed: [shown, spare], and whether there are any. */
   private pileTextures: [WebGLTexture, WebGLTexture] | null = null;
   private stampTexture: WebGLTexture | null = null;
@@ -1118,6 +1120,13 @@ export class GlRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.rampFor(filter));
     gl.uniform1i(gl.getUniformLocation(program, 'uRamp'), 1);
     if (filter.needsShapes) this.bindShapes(program);
+    if (filter.hidesColour) {
+      const { reach, keep } = hideStrengths(this.hide);
+      const part = (from: number): number => parseInt(this.hide.colour.slice(from, from + 2), 16) / 255;
+      gl.uniform3f(gl.getUniformLocation(program, 'uHide'), part(1), part(3), part(5));
+      gl.uniform1f(gl.getUniformLocation(program, 'uHideReach'), reach);
+      gl.uniform1f(gl.getUniformLocation(program, 'uHideKeep'), keep);
+    }
     if (filter.remembers) {
       const pile = this.piled && this.ghosts && !this.ghosts.elsewhere && this.pileTextures ? this.pileTextures[0] : null;
       gl.activeTexture(gl.TEXTURE6);
@@ -1392,6 +1401,9 @@ export class GlRenderer {
   }
 
   /** Ghost: how big a spot has to be judged at once. 0 fills whole shapes. */
+  /** Hide Color: which colour, how wide and how dark. */
+  setHide(hide: HideColour): void { this.hide = hide; }
+
   setGhostBlock(squares: number): void { this.ghostBlock = squares; }
 
   /** What Ghost has found, or null when it is not running or has lost its place. */

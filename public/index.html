@@ -218,6 +218,8 @@
       radial-gradient(ellipse 16% 13% at 74% 34%, #ffb02a 0 98%, transparent), #161c22; }
     .thumb-ghost { background: radial-gradient(ellipse 22% 30% at 30% 52%, rgba(235, 75, 65, .55) 0 98%, transparent),
       radial-gradient(ellipse 22% 30% at 70% 48%, #55d98a 0 98%, transparent), #1b2127; }
+    .thumb-hidecolor { background: radial-gradient(circle at 30% 64%, #e2502f 0 11%, transparent 12%),
+      radial-gradient(circle at 68% 34%, #f2a93b 0 10%, transparent 11%), linear-gradient(135deg, #0d130e, #1b241c); }
     .thumb-blip { background: radial-gradient(circle at 20% 66%, #d9341a 0 7%, transparent 8%),
       radial-gradient(circle at 50% 48%, #ffbf1a 0 8%, transparent 9%),
       radial-gradient(circle at 80% 30%, #fff 0 9%, transparent 10%), #12181f; }
@@ -592,6 +594,10 @@
     .legacy-edits { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; }
     .legacy-edits summary { padding: 12px 0; cursor: pointer; }
     .motion-panel { margin-top: 10px; }
+    .hide-slider { display: grid; grid-template-columns: 74px 1fr 44px; gap: 10px; align-items: center; min-height: 40px; font-size: 13px; }
+    .hide-slider input { width: 100%; min-width: 0; }
+    .hide-slider output { text-align: right; color: var(--blue); }
+    .hide-swatch { width: 44px; height: 36px; padding: 2px; border: 1px solid var(--line); border-radius: 10px; background: #0c1620; }
     .motion-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
       margin-bottom: 8px; font-size: 13px; }
     .motion-buttons { display: flex; gap: 8px; }
@@ -713,7 +719,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.118.0</span>
+      <span class="pill" id="v2Badge">v0.118.1</span>
     </span>
   </header>
 
@@ -843,6 +849,7 @@
              an imported picture used to scroll that picture off the screen.
              Same buttons, same tap, built by the same filterButton. -->
         <div class="filters review-filters" id="v2ReviewFilters"></div>
+        <div class="motion-panel" id="v2ReviewHide" hidden></div>
         <button type="button" class="btn" id="v2ReviewThermal" aria-pressed="false" hidden>🌡️ Undo thermal colors</button>
         <p class="hint" id="v2ReviewThermalNote"></p>
         <!-- SHARPEN sits above the two rows it sets, because that is what it
@@ -921,6 +928,7 @@
             <p class="hint" id="v2CompareNote"></p>
             <p class="hint" id="v2SteadyPictureNote"></p>
           </div>
+          <div class="motion-panel" id="v2HidePanel" hidden></div>
           <!-- Shown when the chosen filter needs a step before it can show
                anything, with a switch to stop showing it. -->
           <div class="coach" id="v2Coach" hidden>

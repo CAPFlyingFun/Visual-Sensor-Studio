@@ -47,6 +47,8 @@ export interface FilterDefinition {
   detailFrom?: 'r' | 'g';
   /** How far that is turned up for the light: a slow thing is a low number and still worth seeing. */
   detailGain?: number;
+  /** Hides the chosen colour, so the renderer hands it vision/hide-colour.ts's settings. */
+  hidesColour?: boolean;
   /**
    * Keeps the FIRST picture it is given and never learns another. Its state is
    * that picture, and vision/ghosts.ts says what has been added to it and what
@@ -1832,6 +1834,48 @@ void main() {
   float slope = fine * 1.6 + broad * 0.7;
   float lit = 0.5 + 0.5 * slope / (1.0 + abs(slope));
   gl_FragColor = vec4(present(vec3(lit), vUv), 1.0);
+}`
+  },
+  {
+    id: 'hidecolor',
+    note: 'Darkens every shade of one color and lifts all the others, so what is not that color stands out. It starts on green. It goes by color alone: a green bug on a green leaf is hidden with the leaf.',
+    name: 'Hide Color',
+    family: 'view',
+    temporal: false,
+    supportsPhoto: true,
+    supportsVideo: true,
+    hidesColour: true,
+    // Asked at five places and averaged: a camera's colour is coarser than its
+    // brightness, and one pixel's hue flickers along every leaf edge.
+    fragment: HEADER + `uniform vec3 uHide;
+uniform float uHideReach;
+uniform float uHideKeep;
+vec3 hueOf(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 0.0001)), d / (q.x + 0.0001), q.x);
+}
+float like(vec2 uv) {
+  vec3 here = hueOf(texture2D(uFrame, uv).rgb);
+  vec3 hide = hueOf(uHide);
+  float turn = abs(here.x - hide.x);
+  turn = min(turn, 1.0 - turn);
+  float byHue = (1.0 - smoothstep(uHideReach, uHideReach + 0.05, turn)) * smoothstep(0.1, 0.22, here.y);
+  float byLight = (1.0 - smoothstep(0.12, 0.25, here.y))
+    * (1.0 - smoothstep(uHideReach, uHideReach + 0.1, abs(here.z - hide.z)));
+  return mix(byLight, byHue, step(0.15, hide.y));
+}
+void main() {
+  vec2 near = frameStep(700.0);
+  float hidden = like(vUv) * 0.36
+    + (like(vUv + near) + like(vUv - near)
+      + like(vUv + vec2(near.x, -near.y)) + like(vUv + vec2(-near.x, near.y))) * 0.16;
+  vec3 color = texture2D(uFrame, vUv).rgb;
+  float y = luma(color);
+  vec3 lifted = clamp(vec3(y) + (color - vec3(y)) * 1.7, 0.0, 1.0);
+  gl_FragColor = vec4(present(mix(lifted, vec3(y * uHideKeep), hidden), vUv), 1.0);
 }`
   },
   {

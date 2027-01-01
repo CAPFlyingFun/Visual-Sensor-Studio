@@ -275,6 +275,19 @@ picture, can come out the wrong way round.
   that travelled, or that were put down and left for about a second.
 - The remembered picture is not saved. It is gone when the app closes.
 
+## Hide Color
+
+Darkens every shade of one color and lifts the rest. It starts on green: point
+it at a bush and the leaves go nearly black while dead leaves, flowers and litter
+stand out. Choose another color from the swatch, or tap **Tap picture** and then
+the color itself. **Shades** is how wide a range goes with it, **Darkness** how
+dark it gets. It works live, and on opened photos and clips.
+
+- It goes by hue, so sunlit and shaded leaves are the same green. A grey or white
+  has no hue, and is matched by how light it is instead.
+- Color is all it has. A green bug on a green leaf is hidden with the leaf, and
+  leaves seen through haze or dirty glass can turn olive enough to be missed.
+
 ## Undo thermal colors, for imported pictures and clips
 
 A thermal app colours its picture by looking each temperature up on a colour

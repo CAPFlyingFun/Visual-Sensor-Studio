@@ -621,7 +621,7 @@ test('an imported VIDEO plays through the filters and saves as a new clip', () =
   // A CLIP IS A REAL SEQUENCE, so it gets the full treatment a camera frame
   // gets: the analysis size is passed (so Speed/Trails advance their state
   // pass) and it leaves a previous frame behind for temporal filters.
-  assert.match(appTs, /renderer\.render\(activeFilter, size, resolved\.analysis,\s*\{ time: clip\.currentTime \* 1000 \}\)/);
+  assert.match(appTs, /renderer\.render\(activeFilter, size, resolved\.analysis,\s*\{ time: clip\.currentTime \* 1000, histogram: importHistogram \?\? undefined \}\)/);
   assert.match(appTs, /renderer\.snapshotHistory\(resolved\.analysis\);/);
   // And so those filters are NOT refused for a clip, only for a still.
   assert.match(appTs, /function importRefusal\(filterId: string, isClip = false\): string \{/);

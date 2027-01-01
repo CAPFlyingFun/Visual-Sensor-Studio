@@ -255,9 +255,9 @@ test('Milestone B: the GPU pipeline renders truthfully (fake device)',
         stage: document.getElementById('v2Stage').textContent
       }));
       // Built-ins first, then the starter lens a fresh device seeds, then Custom +.
-      assert.deepEqual(boot.filters.slice(0, 22),
+      assert.deepEqual(boot.filters.slice(0, 23),
         ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip', 'keepshape', 'ghost', 'chrono',
-          'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify',
+          'slitscan', 'edges', 'emboss', 'hidecolor', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify',
           'flow', 'background'],
         'the strip mirrors the FILTERS registry, in order');
       assert.deepEqual(boot.active, ['rgb'], 'RGB is the default filter');
@@ -3867,6 +3867,59 @@ test('Ghost shows what was added and what is missing, in a drifting hand and oth
       assert.ok(result.whole.hole > 15, `as shapes it is filled, got ${result.whole.hole.toFixed(0)}`);
       assert.ok(left.is.green > 12, `Keep adding leaves it behind, got ${left.is.green.toFixed(0)}`);
       assert.ok(cleared.is.green < 3, `and switching it off clears it, got ${cleared.is.green.toFixed(0)}`);
+      await page.close();
+    });
+  });
+
+test('Hide Color darkens one color and lifts the rest, and a tap chooses it (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage({ viewport: { width: 430, height: 932 } });
+      await page.goto(`${base}/index.html`);
+      const bytes = await page.evaluate(async () => {
+        const canvas = document.createElement('canvas'); canvas.width = 500; canvas.height = 300;
+        const ctx = canvas.getContext('2d');
+        // Sunlit leaf, shaded leaf, dead leaf, red, grey.
+        ['#8cc850', '#1e4623', '#a0735a', '#c83c32', '#8c8c8c'].forEach((c, k) => { ctx.fillStyle = c; ctx.fillRect(k * 100, 0, 100, 300); });
+        const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
+        return [...new Uint8Array(await blob.arrayBuffer())];
+      });
+      await page.setInputFiles('#v2ImportFile', { name: 'bush.png', mimeType: 'image/png', buffer: Buffer.from(bytes) });
+      await page.waitForSelector('#v2ReviewFilters:visible');
+      const choose = (id) => page.evaluate((f) => document.querySelector(`#v2ReviewFilters [data-filter="${f}"]`).click(), id);
+      const read = async () => {
+        await page.waitForTimeout(400);
+        return page.evaluate(() => {
+          const canvas = document.getElementById('v2ReviewCanvas'), ctx = canvas.getContext('2d');
+          return [0, 1, 2, 3, 4].map((k) => [...ctx.getImageData((k * 100 + 50) * canvas.width / 500 | 0, canvas.height / 2 | 0, 1, 1).data].slice(0, 3));
+        });
+      };
+      const spread = (c) => Math.max(...c) - Math.min(...c);
+      assert.equal(await page.locator('#v2ReviewHide').isVisible(), false);
+      await choose('hidecolor');
+      await page.waitForSelector('#v2ReviewHide:visible');
+      const green = await read();
+      assert.ok(Math.max(...green[0]) < 60 && Math.max(...green[1]) < 30, `both greens go dark, got ${green[0]} / ${green[1]}`);
+      assert.ok(spread(green[2]) > 90 && spread(green[3]) > 160, `brown and red are lifted, got ${green[2]} / ${green[3]}`);
+      assert.ok(Math.abs(green[4][0] - 140) < 4, `grey is left, got ${green[4]}`);
+      const tap = async (k) => {
+        await page.click('#v2ReviewHide [data-hide="tap"]');
+        const box = await page.locator('#v2ReviewCanvas').boundingBox();
+        await page.mouse.click(box.x + box.width * (k * 100 + 50) / 500, box.y + box.height / 2);
+      };
+      await tap(3);
+      const red = await read();
+      assert.equal(await page.locator('#v2ReviewHide [data-hide="colour"]').inputValue(), '#c83c32', 'the picture\u2019s colour, not the filtered one');
+      assert.equal(await page.locator('#v2ReviewHide [data-hide="tap"]').getAttribute('aria-pressed'), 'false', 'one tap only');
+      assert.ok(Math.max(...red[3]) < 60 && red[0][1] > 180, `red hidden and green back, got ${red[3]} / ${red[0]}`);
+      await tap(4);
+      const grey = await read();
+      assert.ok(Math.max(...grey[4]) < 60 && grey[3][0] > 180, `a grey can be hidden too, got ${grey[4]} / ${grey[3]}`);
+
+      // The lenses that count a picture's colours count THIS one's, with no camera on.
+      await choose('lens:lens-v2-rarity-map');
+      const rarity = await read();
+      assert.ok(new Set(rarity.map(String)).size >= 3, `an opened picture is measured, got ${rarity.join(' / ')}`);
       await page.close();
     });
   });

@@ -596,7 +596,7 @@ test('FILTERS is the one list: unique ids, honest metadata, real shaders', () =>
   }
   assert.deepEqual(FILTERS.map((f) => f.id),
     ['rgb', 'ironbow', 'difference', 'motion', 'speed', 'trails', 'motionemboss', 'blip',
-     'keepshape', 'ghost', 'chrono', 'slitscan', 'edges', 'emboss', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
+     'keepshape', 'ghost', 'chrono', 'slitscan', 'edges', 'emboss', 'hidecolor', 'grid', 'poly', 'cel', 'ink', 'wash', 'amplify', 'flow', 'background']);
   // Milestone D's second stage: Speed and Trails carry their memory in a
   // state pass, at ANALYSIS resolution, and decline stills like Motion.
   for (const id of ['speed', 'trails']) {

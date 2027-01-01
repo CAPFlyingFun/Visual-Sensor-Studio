@@ -69,11 +69,13 @@ test('the import render and the import save read the SAME census', () => {
 test('the census is measured once per file, and let go with it', () => {
   const load = app.slice(app.indexOf('async function loadImport('));
   assert.match(load.slice(0, load.indexOf('\n}\n')),
-    /importExposure = census \? buildExposure\(census\) : null/,
+    /measureImport\(census\)/,
     'measured when the file opens — an imported picture, unlike a frame, does not change');
   const clear = app.slice(app.indexOf('function clearImport()'));
-  assert.match(clear.slice(0, clear.indexOf('\n}\n')), /importExposure = null/,
+  assert.match(clear.slice(0, clear.indexOf('\n}\n')), /measureImport\(null\)/,
     'and dropped with the picture, so the next import cannot inherit it');
+  // Both halves together: the exposure, and the colours the rarity lenses count.
+  assert.match(app, /importExposure = data \? buildExposure\(data\) : null;\s*importHistogram = data \? \{ \.\.\.buildHistogram\(data\)/);
 });
 
 test('one sampler, two sources', () => {

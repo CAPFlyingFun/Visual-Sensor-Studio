@@ -114,6 +114,8 @@ export interface CaptureOptions {
    * background of zero and light up the whole picture.
    */
   background?: number;
+  /** The picture's own colour census, for a held or opened one the camera's does not describe. */
+  histogram?: { bins: Uint8Array; dominant: [number, number, number]; version: number };
   /**
    * CLARITY, and it must be here. The aids are forced to zero on this path
    * so stripes can never be baked into a file; clarity is the opposite kind
@@ -184,6 +186,7 @@ export function renderStill(
     undefined, {
       lumaRange: options.lumaRange,
       background: options.background,
+      histogram: options.histogram,
       clarity: options.clarity,
       enhancement: options.enhancement,
       levels: options.levels

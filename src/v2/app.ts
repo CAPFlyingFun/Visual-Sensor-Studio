@@ -1,3 +1,4 @@
+import { parseHide, type HideColour } from './vision/hide-colour.js';
 import { looksThermal } from './vision/thermal-colours.js';
 import { attachPhotoView } from './ui/photo-view.js';
 import { ENHANCEMENT_PRESETS, normaliseEnhancement, type Enhancement } from './render/enhancement.js';
@@ -2742,6 +2743,18 @@ let importedImage: ImportSource | null = null;
  * way you can see, another scene's numbers are wrong in a way you cannot.
  */
 let importExposure: ExposureReading | null = null;
+/**
+ * And its own colours. Rarity Map, Rare Colour and Camouflage Breaker count them,
+ * and until 0.118.1 an opened picture was measured against the camera's, or
+ * with the camera never started against none at all, which came out black.
+ */
+let importHistogram: { bins: Uint8Array; dominant: [number, number, number]; version: number } | null = null;
+
+function measureImport(data: Uint8ClampedArray | null): void {
+  importExposure = data ? buildExposure(data) : null;
+  importHistogram = data ? { ...buildHistogram(data), version: ++histogramVersion } : null;
+}
+
 /** The picture as it was opened, which importedImage is too until its thermal colours are undone. */
 let importedOriginal: ImportSource | null = null;
 /** Undo thermal colours is on for the file that is open. */
@@ -2814,7 +2827,7 @@ function clearImport(): void {
   importLooksThermal = false;
   renderThermalButtons();
   importedReduction = '';
-  importExposure = null;
+  measureImport(null);
   importedName = '';
   importedFilter = '';
   if (importedUrl) URL.revokeObjectURL(importedUrl);
@@ -2858,6 +2871,7 @@ function renderImport(): boolean {
       {
         lumaRange: census.range,
         background: census.mode,
+        histogram: importHistogram ?? undefined,
         clarity: clarityExtras(),
         enhancement: enhancementExtras(),
         levels: levelsExtras(census)
@@ -2908,10 +2922,14 @@ function drawImportFrame(): boolean {
   if (importRefusal(activeFilter, true)) return false;
   const resolved = resolveGeometry(size, geometryInputs());
   setComparison();
+  // A few times a second, as the camera's are.
+  if (filterById(activeFilter)?.needsHistogram && (!importHistogram || importFrames % 12 === 0)) {
+    measureImport(sampleSquare(clip));
+  }
   if (!renderer.uploadFrame(clip, importThermal)
     // The clip's own clock, so a speed is the clip's however fast it plays.
     || !renderer.render(activeFilter, size, resolved.analysis,
-      { time: clip.currentTime * 1000 })) return false;
+      { time: clip.currentTime * 1000, histogram: importHistogram ?? undefined })) return false;
   // A temporal filter compares against the PREVIOUS frame, so the clip has to
   // leave one behind exactly as the delivery loop does for the camera.
   renderer.snapshotHistory(resolved.analysis);
@@ -3116,7 +3134,7 @@ async function loadImport(file: File): Promise<void> {
   // Measured before the first render, so the very first picture shown is
   // already keyed to itself rather than to the camera.
   const census = importSize(image).width > 0 ? sampleSquare(image) : null;
-  importExposure = census ? buildExposure(census) : null;
+  measureImport(census);
   importLooksThermal = census ? looksThermal(census) : false;
   importedUrl = url;
   importedName = file.name;
@@ -3181,8 +3199,7 @@ function toggleThermal(): void {
       return;
     }
     importedImage = plain;
-    const census = sampleSquare(plain);
-    importExposure = census ? buildExposure(census) : null;
+    measureImport(sampleSquare(plain));
     renderImport();
     if (held?.kind === 'import') {
       const reading = importExposure ?? emptyExposure();
@@ -3678,6 +3695,123 @@ function shapesNote(): string {
   return `${reading.count} moving ${reading.count === 1 ? 'thing' : 'things'}.`
     + (seconds > 0 ? ` The fastest would cross the picture in ${seconds < 10 ? seconds.toFixed(1) : seconds.toFixed(0)} s.` : '');
 }
+
+/* --- HIDE COLOR: which colour, how wide, how dark ------------------------- */
+
+const HIDE_STORE_KEY = 'vss.v2.hideColor.v1';
+let hide: HideColour = (() => {
+  try { return parseHide(localStorage.getItem(HIDE_STORE_KEY)); } catch { return parseHide(null); }
+})();
+/** The next tap on the picture chooses the colour. One tap only, so it cannot be left on. */
+let hideArmed = false;
+
+/** One set of controls under the filter strip and one on the review screen, which covers it. */
+function buildHidePanel(holder: HTMLElement): void {
+  holder.innerHTML = `<div class="motion-row"><span>Color to hide</span><span class="motion-buttons">
+      <input type="color" class="hide-swatch" data-hide="colour" aria-label="Color to hide" />
+      <button type="button" class="btn" data-hide="tap" aria-pressed="false">👆 Tap picture</button></span></div>
+    <label class="hide-slider"><span>Shades</span><input type="range" min="0" max="1" step="0.01" data-hide="width" /><output></output></label>
+    <label class="hide-slider"><span>Darkness</span><input type="range" min="0" max="1" step="0.01" data-hide="dark" /><output></output></label>
+    <p class="hint"></p>`;
+  holder.addEventListener('input', (event) => {
+    const input = event.target as HTMLInputElement;
+    const which = input.dataset.hide;
+    if (which === 'colour') setHide({ ...hide, colour: input.value });
+    else if (which === 'width' || which === 'dark') setHide({ ...hide, [which]: Number(input.value) });
+  });
+  holder.querySelector('[data-hide="tap"]')!.addEventListener('click', () => armHide(!hideArmed));
+}
+
+function renderHidePanels(): void {
+  const on = filterById(readState().activeFilter)?.hidesColour === true;
+  if (!on && hideArmed) armHide(false);
+  for (const id of ['v2HidePanel', 'v2ReviewHide']) {
+    const holder = byId(id);
+    holder.hidden = !on;
+    if (!on) continue;
+    holder.querySelector<HTMLInputElement>('[data-hide="colour"]')!.value = hide.colour;
+    for (const which of ['width', 'dark'] as const) {
+      const input = holder.querySelector<HTMLInputElement>(`[data-hide="${which}"]`)!;
+      if (document.activeElement !== input) input.value = String(hide[which]);
+      input.parentElement!.querySelector('output')!.textContent = `${Math.round(hide[which] * 100)}%`;
+    }
+    const tap = holder.querySelector<HTMLButtonElement>('[data-hide="tap"]')!;
+    tap.setAttribute('aria-pressed', String(hideArmed));
+    holder.querySelector('.hint')!.textContent = hideArmed
+      ? 'Tap the color to hide in the picture.'
+      : 'Fewer shades keeps close colors in view. More takes them too.';
+  }
+}
+
+function armHide(on: boolean): void {
+  hideArmed = on;
+  // The viewer makes room around the picture for a tap, as it does for the picker.
+  if (!pickerActive) {
+    if (on) document.body.dataset.picking = 'on'; else delete document.body.dataset.picking;
+    byId('v2Viewfinder').classList.toggle('picking', on);
+  }
+  renderHidePanels();
+}
+
+function setHide(next: HideColour): void {
+  hide = next;
+  renderer.setHide(hide);
+  remember(HIDE_STORE_KEY, JSON.stringify(hide));
+  renderHidePanels();
+  if (!filterById(readState().activeFilter)?.hidesColour) return;
+  if (held) void refreshReview();
+  else if (importedClip) { if (!importPlaying) drawImportFrame(); }
+  else if (importedImage) renderImport();
+}
+
+/** The picture's own colour where it was tapped, never the filtered one on screen. */
+function tapOpened(event: PointerEvent, canvas: HTMLCanvasElement, source: CanvasImageSource,
+  width: number, height: number): void {
+  // offsetX is in the canvas's own units, so a zoomed or dragged picture needs
+  // nothing undone. It finds a POINT and decides no size.
+  if (!hideArmed || event.target !== canvas) return;
+  const x = event.offsetX / canvas.clientWidth;
+  const y = event.offsetY / canvas.clientHeight;
+  if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+  // A spot, not a pixel: one pixel of a leaf can be a glint off it.
+  const side = Math.max(5, Math.round(Math.max(width, height) / 250));
+  const patch = patchRect({ x: x * width, y: y * height }, { width, height }, side);
+  const small = document.createElement('canvas');
+  small.width = patch.width;
+  small.height = patch.height;
+  const context = small.getContext('2d', { willReadFrequently: true });
+  if (!context) return;
+  context.drawImage(source, patch.x, patch.y, patch.width, patch.height, 0, 0, patch.width, patch.height);
+  hideFrom(averageRgb(context.getImageData(0, 0, patch.width, patch.height).data));
+}
+
+function hideFrom(colour: { r: number; g: number; b: number } | null): void {
+  if (!colour) return;
+  armHide(false);
+  setHide({ ...hide, colour: toHex([colour.r, colour.g, colour.b]) });
+}
+
+buildHidePanel(byId('v2HidePanel'));
+buildHidePanel(byId('v2ReviewHide'));
+renderer.setHide(hide);
+byId('v2ReviewCanvas').addEventListener('pointerdown', (event) => {
+  if (!held) return;
+  const { width, height } = held.negative instanceof HTMLImageElement
+    ? { width: held.negative.naturalWidth, height: held.negative.naturalHeight } : held.negative;
+  tapOpened(event, byId<HTMLCanvasElement>('v2ReviewCanvas'), held.negative, width, height);
+});
+byId('v2ImportCanvas').addEventListener('pointerdown', (event) => {
+  const canvas = byId<HTMLCanvasElement>('v2ImportCanvas');
+  if (importedClip) tapOpened(event, canvas, importedClip, importedClip.videoWidth, importedClip.videoHeight);
+  else if (importedImage) tapOpened(event, canvas, importedImage, importSize(importedImage).width, importSize(importedImage).height);
+});
+byId('v2Viewfinder').addEventListener('pointerdown', (event) => {
+  if (!hideArmed) return;
+  const target = event.currentTarget as HTMLElement;
+  sampleTap(event.offsetX, event.offsetY, target.clientWidth, target.clientHeight);
+  hideFrom(pickedColor);
+});
+
 
 let renderedCompareId = '';
 function renderMotionPanel(): void {
@@ -4622,6 +4756,7 @@ const VIEWER_MOVES: ReadonlyArray<readonly [string, string]> = [
   ['v2FilterStrip', 'v2ViewerWheel'],
   ['v2FilterNote', 'v2ViewerWheel'],
   ['v2MotionPanel', 'v2ViewerWheel'],
+  ['v2HidePanel', 'v2ViewerWheel'],
   ['v2Coach', 'v2ViewerWheel'],
   ['v2LensActions', 'v2ViewerWheel'],
   ['v2PickerCard', 'v2ViewerSheet'],
@@ -4843,6 +4978,7 @@ function renderTextPanels(): void {
   renderCoach();
   renderDiagnostics();
   renderFrameAverage();
+  renderHidePanels();
   renderMotionPanel();
   renderAlignment();
   renderSteadyShutter();
@@ -5623,6 +5759,7 @@ function heldOptions(shot: HeldShot): CaptureOptions {
   return {
     lumaRange: shot.lumaRange,
     background: shot.background,
+    histogram: shot.kind === 'import' ? importHistogram ?? undefined : undefined,
     clarity: clarityExtras(),
     enhancement: enhancementExtras(),
     levels: { ...shot.levels, amount: levelsAmount() }
