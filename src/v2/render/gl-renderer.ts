@@ -13,9 +13,10 @@
  * same filters is exactly what Rule 4 exists to prevent.
  */
 
+import { THERMAL_SCALE } from '../vision/thermal-colours.js';
 import {
   AVERAGE_FRAGMENT, FILTERS, NIGHT_RECOVERY_FRAGMENT, SMOOTH_FRAGMENT, SHARP_FRAGMENT,
-  BRIGHTNESS_FRAGMENT, CELLS_FRAGMENT, LIGHT_FRAGMENT, RANGE_FRAGMENT, SOFT_FRAGMENT, STAMP_FRAGMENT, SPREAD_FRAGMENT, WARP_FRAGMENT, filterById, ironbowLut,
+  BRIGHTNESS_FRAGMENT, CELLS_FRAGMENT, LIGHT_FRAGMENT, RANGE_FRAGMENT, SOFT_FRAGMENT, STAMP_FRAGMENT, SPREAD_FRAGMENT, THERMAL_FRAGMENT, WARP_FRAGMENT, filterById, ironbowLut,
   readsOlderPicture, type FilterDefinition
 } from '../filters/registry.js';
 import { frameAverageWeight as emaWeight } from './frame-average.js';
@@ -266,6 +267,10 @@ export class GlRenderer {
   private failure = '';
   private smoothProgram: WebGLProgram | null = null;
   private sharpProgram: WebGLProgram | null = null;
+  /** Undo thermal colours: the pass, and the texture it swaps the upload with. */
+  private thermalProgram: WebGLProgram | null = null;
+  private plainTexture: WebGLTexture | null = null;
+  private plainFramebuffer: WebGLFramebuffer | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     // A GPU context CAN be taken away — measured on device: a 12 MP filtered
@@ -290,6 +295,9 @@ export class GlRenderer {
     this.programs.clear();
     this.smoothProgram = null;
     this.sharpProgram = null;
+    this.thermalProgram = null;
+    this.plainTexture = null;
+    this.plainFramebuffer = null;
     const gl = this.canvas.getContext('webgl', {
       // The preview canvas is also read back for photo/record products, and a
       // cleared buffer reads as black without this.
@@ -913,7 +921,7 @@ export class GlRenderer {
    * Everything downstream is identical: the same texture, so the same one
    * program per filter draws it (Rule 4). There is no import-only filter path.
    */
-  uploadStill(image: HTMLImageElement | HTMLCanvasElement): boolean {
+  uploadStill(image: HTMLImageElement | HTMLCanvasElement, undoThermal = false): boolean {
     const gl = this.gl;
     if (!gl || gl.isContextLost()) return false;
     const width = image instanceof HTMLCanvasElement ? image.width : image.naturalWidth;
@@ -932,7 +940,7 @@ export class GlRenderer {
     } catch {
       return false;
     }
-    return true;
+    return !undoThermal || this.undoThermalColours();
   }
 
   /**
@@ -969,7 +977,39 @@ export class GlRenderer {
     return true;
   }
 
-  uploadFrame(video: HTMLVideoElement): boolean {
+  /**
+   * Put the picture just uploaded back from a thermal app's colours to plain
+   * light and dark. Done to the UPLOAD, not in a filter, so that every filter,
+   * the history and the saved file all start from the same plain picture.
+   */
+  private undoThermalColours(): boolean {
+    const gl = this.gl;
+    if (!gl || !this.frameTexture) return false;
+    this.thermalProgram ??= this.buildProgram(VERTEX_OFFSCREEN, THERMAL_FRAGMENT);
+    const program = this.thermalProgram;
+    if (!program) return false;
+    const { width, height } = this.frameSize;
+    this.plainTexture ??= this.makeTexture(gl);
+    this.plainFramebuffer ??= gl.createFramebuffer();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.plainTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.plainFramebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.plainTexture, 0);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(program);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, this.frameTexture);
+    gl.uniform1i(gl.getUniformLocation(program, 'uFrame'), 0);
+    gl.uniform3fv(gl.getUniformLocation(program, 'uScale'), THERMAL_SCALE.flat().map((v) => v / 255));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    [this.frameTexture, this.plainTexture] = [this.plainTexture, this.frameTexture];
+    return true;
+  }
+
+  uploadFrame(video: HTMLVideoElement, undoThermal = false): boolean {
     const gl = this.gl;
     if (!gl || gl.isContextLost() || video.videoWidth === 0) return false;
     gl.activeTexture(gl.TEXTURE0);
@@ -981,7 +1021,7 @@ export class GlRenderer {
       // A mid-switch video element can briefly refuse; the next frame recovers.
       return false;
     }
-    return true;
+    return !undoThermal || this.undoThermalColours();
   }
 
   /**

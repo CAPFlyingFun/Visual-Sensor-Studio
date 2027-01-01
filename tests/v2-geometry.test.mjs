@@ -3871,6 +3871,48 @@ test('Ghost shows what was added and what is missing, in a drifting hand and oth
     });
   });
 
+test('Undo thermal colors turns an imported picture to light and dark, and back (renderer contract)',
+  { skip: runnable ? false : 'no browser available' }, async () => {
+    await withBrowser(async (browser, base) => {
+      const page = await browser.newPage({ viewport: { width: 430, height: 932 } });
+      await page.goto(`${base}/index.html`);
+      const bytes = await page.evaluate(async () => {
+        const { THERMAL_SCALE: scale } = await import('/app/v2/vision/thermal-colours.js');
+        const canvas = document.createElement('canvas'); canvas.width = 480; canvas.height = 240;
+        const ctx = canvas.getContext('2d');
+        // Cold to hot across the top, and a grey strip, which is no heat, below.
+        const ramp = ctx.createLinearGradient(0, 0, 480, 0);
+        scale.forEach((c, k) => ramp.addColorStop(k / (scale.length - 1), `rgb(${c.join()})`));
+        ctx.fillStyle = ramp; ctx.fillRect(0, 0, 480, 220);
+        ctx.fillStyle = 'rgb(128,128,128)'; ctx.fillRect(0, 220, 480, 20);
+        const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
+        return [...new Uint8Array(await blob.arrayBuffer())];
+      });
+      await page.setInputFiles('#v2ImportFile', { name: 'heat.png', mimeType: 'image/png', buffer: Buffer.from(bytes) });
+      await page.waitForSelector('#v2ReviewThermal:visible');
+      assert.match(await page.locator('#v2ReviewThermalNote').textContent(), /looks like a thermal picture/);
+      assert.ok((await page.locator('#v2ReviewFilters').boundingBox()).height > 40, 'the filters can be reached');
+      const read = () => page.evaluate(() => {
+        const canvas = document.getElementById('v2ImportCanvas');
+        const ctx = canvas.getContext('2d');
+        return [[24, 60], [144, 60], [240, 60], [336, 60], [456, 60], [240, 232]].map(([x, y]) =>
+          [...ctx.getImageData(x * canvas.width / 480 | 0, y * canvas.height / 240 | 0, 1, 1).data].slice(0, 3));
+      });
+      const before = await read();
+      await page.click('#v2ReviewThermal');
+      await page.waitForFunction(() => document.getElementById('v2ReviewThermal').getAttribute('aria-pressed') === 'true');
+      const plain = await read();
+      [0.05, 0.3, 0.5, 0.7, 0.95].forEach((heat, k) => {
+        for (const v of plain[k]) assert.ok(Math.abs(v - heat * 255) < 8, `at ${heat} got ${plain[k]}`);
+      });
+      for (const v of plain[5]) assert.ok(Math.abs(v - 128) < 4, `grey stays as it was, got ${plain[5]}`);
+      await page.click('#v2ReviewThermal');
+      await page.waitForFunction(() => document.getElementById('v2ReviewThermal').getAttribute('aria-pressed') === 'false');
+      assert.deepEqual(await read(), before, 'and it all comes back');
+      await page.close();
+    });
+  });
+
 test('Steady shows without Compare with where there is no older frame to choose (fake device)',
   { skip: runnable ? false : 'no browser available' }, async () => {
     await withBrowser(async (browser, base) => {

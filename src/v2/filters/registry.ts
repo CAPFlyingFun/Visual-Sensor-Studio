@@ -14,6 +14,7 @@
  * implementation Rule 4 forbids; where WebGL is missing the page says so.
  */
 
+import { OFF_SCALE, THERMAL_SCALE } from '../vision/thermal-colours.js';
 import { ironbowColor } from '../../vision/motion-ironbow.js';
 import { LEVELS_MIN_SPAN } from '../vision/exposure.js';
 import type { CustomLens } from '../../vision/lens.js';
@@ -937,6 +938,32 @@ void main() {
 export const BRIGHTNESS_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
 uniform sampler2D uFrame;
 void main() { gl_FragColor = vec4(dot(texture2D(uFrame, vUv).rgb, vec3(0.2126, 0.7152, 0.0722))); }`;
+
+/**
+ * A thermal app's colours put back to plain light and dark, before any filter
+ * sees the picture. See vision/thermal-colours.ts for what it is and is not.
+ *
+ * What is not on the scale keeps its own brightness, so the temperatures the
+ * app printed over the picture stay readable.
+ */
+export const THERMAL_FRAGMENT = POSITION_PRECISION + `varying vec2 vUv;
+uniform sampler2D uFrame;
+uniform vec3 uScale[${THERMAL_SCALE.length}];
+void main() {
+  vec3 color = texture2D(uFrame, vUv).rgb;
+  float best = 9.0;
+  float heat = 0.0;
+  for (int k = 0; k < ${THERMAL_SCALE.length - 1}; k++) {
+    vec3 way = uScale[k + 1] - uScale[k];
+    vec3 here = color - uScale[k];
+    float t = clamp(dot(here, way) / dot(way, way), 0.0, 1.0);
+    vec3 rest = here - way * t;
+    float gap = dot(rest, rest);
+    if (gap < best) { best = gap; heat = (float(k) + t) / ${(THERMAL_SCALE.length - 1).toFixed(1)}; }
+  }
+  float off = smoothstep(${OFF_SCALE[0]}.0 / 255.0, ${OFF_SCALE[1]}.0 / 255.0, sqrt(best));
+  gl_FragColor = vec4(vec3(mix(heat, dot(color, vec3(0.2126, 0.7152, 0.0722)), off)), 1.0);
+}`;
 
 export const AVERAGE_FRAGMENT = `precision mediump float;
 varying vec2 vUv;

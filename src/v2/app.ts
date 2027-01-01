@@ -1,3 +1,4 @@
+import { looksThermal } from './vision/thermal-colours.js';
 import { attachPhotoView } from './ui/photo-view.js';
 import { ENHANCEMENT_PRESETS, normaliseEnhancement, type Enhancement } from './render/enhancement.js';
 /**
@@ -1249,7 +1250,7 @@ function showOriginal(show: boolean): void {
   if (canvas.hidden || !held) { canvas.width = 1; canvas.height = 1; return; }
   const size = shownSize(held.photo.width, held.photo.height);
   canvas.width = size.width; canvas.height = size.height;
-  canvas.getContext('2d')?.drawImage(held.negative, 0, 0, size.width, size.height);
+  canvas.getContext('2d')?.drawImage(held.kind === 'import' && importedOriginal ? importedOriginal : held.negative, 0, 0, size.width, size.height);
 }
 function buildCompare(): void {
   const button = reviewEl<HTMLButtonElement>('v2CompareOriginal');
@@ -2741,6 +2742,12 @@ let importedImage: ImportSource | null = null;
  * way you can see, another scene's numbers are wrong in a way you cannot.
  */
 let importExposure: ExposureReading | null = null;
+/** The picture as it was opened, which importedImage is too until its thermal colours are undone. */
+let importedOriginal: ImportSource | null = null;
+/** Undo thermal colours is on for the file that is open. */
+let importThermal = false;
+/** Whether the open file is coloured the way THG Start does it. */
+let importLooksThermal = false;
 let importedClip: HTMLVideoElement | null = null;
 let importedName = '';
 let importedUrl = '';
@@ -2802,6 +2809,10 @@ function clearImport(): void {
   }
   importedClip = null;
   importedImage = null;
+  importedOriginal = null;
+  importThermal = false;
+  importLooksThermal = false;
+  renderThermalButtons();
   importedReduction = '';
   importExposure = null;
   importedName = '';
@@ -2897,7 +2908,7 @@ function drawImportFrame(): boolean {
   if (importRefusal(activeFilter, true)) return false;
   const resolved = resolveGeometry(size, geometryInputs());
   setComparison();
-  if (!renderer.uploadFrame(clip)
+  if (!renderer.uploadFrame(clip, importThermal)
     // The clip's own clock, so a speed is the clip's however fast it plays.
     || !renderer.render(activeFilter, size, resolved.analysis,
       { time: clip.currentTime * 1000 })) return false;
@@ -2914,6 +2925,11 @@ function drawImportFrame(): boolean {
   context.drawImage(renderer.targetCanvas, 0, 0);
   canvas.hidden = false;
   importFrames++;
+  // Not when the clip opens: its first picture can still be blank then.
+  if (importFrames === 3 && !importLooksThermal && !importSaving) {
+    importLooksThermal = thermalColours(clip);
+    renderThermalButtons();
+  }
   return true;
 }
 
@@ -3040,6 +3056,7 @@ async function loadClip(file: File): Promise<void> {
   byId('v2ImportClear').hidden = false;
   byId('v2ImportPlay').hidden = false;
   byId('v2ImportSave').hidden = false;
+  renderThermalButtons();
   setImportControls(true);
   const size = frameSize(clip.videoWidth, clip.videoHeight);
   setText('v2ImportNote', `${file.name} · through ${filterById(readState().activeFilter)?.name ?? ''}`);
@@ -3089,7 +3106,7 @@ async function loadImport(file: File): Promise<void> {
     setText('v2ImportNote', `${file.name} could not be opened as a picture.`);
     return;
   }
-  importedImage = carriable(image);
+  importedImage = importedOriginal = carriable(image);
   importedReduction = importedImage === image ? '' : (() => {
     const was = `${image.naturalWidth}×${image.naturalHeight}`;
     const now = importSize(importedImage as ImportSource);
@@ -3100,12 +3117,87 @@ async function loadImport(file: File): Promise<void> {
   // already keyed to itself rather than to the camera.
   const census = importSize(image).width > 0 ? sampleSquare(image) : null;
   importExposure = census ? buildExposure(census) : null;
+  importLooksThermal = census ? looksThermal(census) : false;
   importedUrl = url;
   importedName = file.name;
   importedFilter = readState().activeFilter;
   byId('v2ImportClear').hidden = false;
+  renderThermalButtons();
   renderImport();
   await openImportReview();
+}
+
+function thermalColours(source: CanvasImageSource): boolean {
+  const sample = sampleSquare(source);
+  return sample !== null && looksThermal(sample);
+}
+
+/** The two buttons, here and on the review screen, and what they have to say. */
+function renderThermalButtons(): void {
+  const open = importedImage !== null || importedClip !== null;
+  const note = !open ? ''
+    : importThermal
+      ? importLooksThermal
+        ? 'Lighter is hotter. Heat only: the real colors were never recorded, and the same '
+          + 'shade is not the same temperature from one moment to the next.'
+        : 'These colors do not match the THG Start rainbow scale, so this is only a guess.'
+      : importLooksThermal ? 'This looks like a thermal picture. Undo its colors to use other filters on it.' : '';
+  for (const [button, text] of [['v2ImportThermal', 'v2ImportThermalNote'], ['v2ReviewThermal', 'v2ReviewThermalNote']]) {
+    const element = byId<HTMLButtonElement>(button);
+    element.hidden = !open || (button === 'v2ReviewThermal' && held?.kind !== 'import');
+    element.setAttribute('aria-pressed', String(importThermal));
+    element.textContent = importThermal ? '🌡️ Back to thermal colors' : '🌡️ Undo thermal colors';
+    setText(text, note);
+  }
+}
+
+/** The opened picture with its thermal colours undone, or null where the GPU would not. */
+function withoutThermalColours(image: ImportSource): ImportSource | null {
+  const { width, height } = importSize(image);
+  const size = frameSize(width, height);
+  if (!size || !renderer.uploadStill(image, true) || !renderer.render('rgb', size)) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = size.width;
+  canvas.height = size.height;
+  const context = canvas.getContext('2d');
+  if (!context) return null;
+  context.drawImage(renderer.targetCanvas, 0, 0);
+  return canvas;
+}
+
+/**
+ * A CLIP is undone frame by frame as it is uploaded. A STILL is undone once and
+ * takes the opened picture's place, so its census, the review and the saved
+ * file are all of the plain picture without any of them knowing.
+ */
+function toggleThermal(): void {
+  if (importSaving || (!importedOriginal && !importedClip)) return;
+  importThermal = !importThermal;
+  if (importedOriginal) {
+    const plain = importThermal ? withoutThermalColours(importedOriginal) : importedOriginal;
+    if (!plain) {
+      importThermal = false;
+      setText('v2ImportNote', 'The colors could not be undone on this device.');
+      return;
+    }
+    importedImage = plain;
+    const census = sampleSquare(plain);
+    importExposure = census ? buildExposure(census) : null;
+    renderImport();
+    if (held?.kind === 'import') {
+      const reading = importExposure ?? emptyExposure();
+      held.negative = plain;
+      held.lumaRange = reading.range;
+      held.background = reading.mode;
+      held.levels = { black: reading.levels[0], white: reading.levels[1] };
+      void refreshReview();
+    }
+  } else {
+    // What the filters remember is of the other colours.
+    renderer.startOver();
+    if (!importPlaying) drawImportFrame();
+  }
+  renderThermalButtons();
 }
 
 /**
@@ -3250,7 +3342,7 @@ let importSaving = false;
  */
 function setImportControls(idle: boolean): void {
   const holder = importedClip ?? importedImage;
-  for (const id of ['v2ImportPick', 'v2ImportClear']) {
+  for (const id of ['v2ImportPick', 'v2ImportThermal', 'v2ImportClear']) {
     const button = document.getElementById(id);
     if (button) button.hidden = !idle && Boolean(holder);
   }
@@ -3409,6 +3501,8 @@ function buildImport(): void {
     });
   }
   byId('v2ImportClear').addEventListener('click', () => clearImport());
+  byId('v2ImportThermal').addEventListener('click', toggleThermal);
+  byId('v2ReviewThermal').addEventListener('click', toggleThermal);
 }
 
 /* --- Night diagnostics: what this device can hold, and at what size ------- */
@@ -5412,6 +5506,7 @@ function openReview(shot: HeldShot): boolean {
   layer.classList.remove('busy');
   document.body.dataset.review = 'on';
   syncReviewStrip();
+  renderThermalButtons();
   const words = REVIEW_WORDS[shot.kind];
   const drop = reviewEl('v2ReviewRetake');
   const keep = reviewEl('v2ReviewKeep');

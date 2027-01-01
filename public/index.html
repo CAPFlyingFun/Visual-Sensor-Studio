@@ -585,7 +585,8 @@
     .review-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; min-width: 0; min-height: 0; transform-origin: center; pointer-events: none; border-radius: 0; }
     #v2ReviewOriginal { z-index: 1; opacity: 1; }
     .review-bottom { flex: 0 1 auto; max-height: 48dvh; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr) auto; padding: 4px 2px; }
-    .review-tools { display: grid; gap: 8px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px; scrollbar-width: thin; }
+    /* max-content, or the rows that scroll sideways are squeezed to 3 px. */
+    .review-tools { display: grid; grid-auto-rows: max-content; gap: 8px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px; scrollbar-width: thin; }
     .review-actions { background: #071019; padding: 8px 0; flex-wrap: wrap; z-index: 2; }
     .review-actions button { min-height: 44px; }
     .legacy-edits { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; }
@@ -712,7 +713,7 @@
     <h1>Visual Sensor Studio</h1>
     <span>
       <button type="button" class="chip" id="v2ViewerEnter" title="Full screen viewer">&#9974; Full screen</button>
-      <span class="pill" id="v2Badge">v0.117.1</span>
+      <span class="pill" id="v2Badge">v0.118.0</span>
     </span>
   </header>
 
@@ -842,6 +843,8 @@
              an imported picture used to scroll that picture off the screen.
              Same buttons, same tap, built by the same filterButton. -->
         <div class="filters review-filters" id="v2ReviewFilters"></div>
+        <button type="button" class="btn" id="v2ReviewThermal" aria-pressed="false" hidden>🌡️ Undo thermal colors</button>
+        <p class="hint" id="v2ReviewThermalNote"></p>
         <!-- SHARPEN sits above the two rows it sets, because that is what it
              is: auto-levels Full and clarity High together, with both rows
              left visible so what it did is never a mystery. -->
@@ -1190,6 +1193,7 @@
           <div class="button-row">
             <button type="button" class="btn" id="v2ImportPick">🖼️ Choose a photo or video</button>
             <button type="button" class="btn" id="v2ImportPlay" hidden>⏸ Pause</button>
+            <button type="button" class="btn" id="v2ImportThermal" aria-pressed="false" hidden>🌡️ Undo thermal colors</button>
             <button type="button" class="btn" id="v2ImportSave" hidden>💾 Save as new</button>
             <button type="button" class="btn" id="v2ImportCancel" hidden>⏹ Stop export</button>
             <button type="button" class="btn" id="v2ImportClear" hidden>✕ Clear</button>
@@ -1200,6 +1204,7 @@
                viewfinder shows the render rather than the raw camera. -->
           <video id="v2ImportVideo" playsinline muted loop hidden></video>
           <p class="hint" id="v2ImportNote"></p>
+          <p class="hint" id="v2ImportThermalNote"></p>
           <canvas id="v2ImportCanvas" hidden></canvas>
           <p class="probe-out" id="v2ImportReading"></p>
           <p class="hint">

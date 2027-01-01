@@ -275,6 +275,23 @@ picture, can come out the wrong way round.
   that travelled, or that were put down and left for about a second.
 - The remembered picture is not saved. It is gone when the app closes.
 
+## Undo thermal colors, for imported pictures and clips
+
+A thermal app colours its picture by looking each temperature up on a colour
+scale. **Undo thermal colors** (under Import, and on the review screen) finds the
+nearest place on that scale for every pixel and gives back plain light and dark,
+lighter for hotter. Every filter then works on the plain picture, and so does
+saving. What is not on the scale keeps its own brightness, so temperatures the
+app printed over the picture stay readable.
+
+- It knows one scale, THG Start's rainbow, measured from a photo and a clip made
+  with it. On any other picture it still runs and says it is only a guess.
+- It does not bring back the colours the eye would see. A thermal camera never
+  recorded them.
+- It gives no degrees. The app stretches its scale over whatever is in view, so
+  the same colour is a different temperature from one moment to the next. The
+  app's sharpening also draws bright and dark edges that are not heat.
+
 ## Frame rate and resolution share one set of modes
 
 A camera does not have independent frame-rate and resolution dials. It has a
