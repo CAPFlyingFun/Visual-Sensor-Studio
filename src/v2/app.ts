@@ -3765,14 +3765,8 @@ function setHide(next: HideColour): void {
 }
 
 /** The picture's own colour where it was tapped, never the filtered one on screen. */
-function tapOpened(event: PointerEvent, canvas: HTMLCanvasElement, source: CanvasImageSource,
-  width: number, height: number): void {
-  // offsetX is in the canvas's own units, so a zoomed or dragged picture needs
-  // nothing undone. It finds a POINT and decides no size.
-  if (!hideArmed || event.target !== canvas) return;
-  const x = event.offsetX / canvas.clientWidth;
-  const y = event.offsetY / canvas.clientHeight;
-  if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+function pickOpened(x: number, y: number, source: CanvasImageSource, width: number, height: number): void {
+  if (!hideArmed || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
   // A spot, not a pixel: one pixel of a leaf can be a glint off it.
   const side = Math.max(5, Math.round(Math.max(width, height) / 250));
   const patch = patchRect({ x: x * width, y: y * height }, { width, height }, side);
@@ -3794,16 +3788,12 @@ function hideFrom(colour: { r: number; g: number; b: number } | null): void {
 buildHidePanel(byId('v2HidePanel'));
 buildHidePanel(byId('v2ReviewHide'));
 renderer.setHide(hide);
-byId('v2ReviewCanvas').addEventListener('pointerdown', (event) => {
-  if (!held) return;
-  const { width, height } = held.negative instanceof HTMLImageElement
-    ? { width: held.negative.naturalWidth, height: held.negative.naturalHeight } : held.negative;
-  tapOpened(event, byId<HTMLCanvasElement>('v2ReviewCanvas'), held.negative, width, height);
-});
 byId('v2ImportCanvas').addEventListener('pointerdown', (event) => {
   const canvas = byId<HTMLCanvasElement>('v2ImportCanvas');
-  if (importedClip) tapOpened(event, canvas, importedClip, importedClip.videoWidth, importedClip.videoHeight);
-  else if (importedImage) tapOpened(event, canvas, importedImage, importSize(importedImage).width, importSize(importedImage).height);
+  const x = event.offsetX / canvas.clientWidth;
+  const y = event.offsetY / canvas.clientHeight;
+  if (importedClip) pickOpened(x, y, importedClip, importedClip.videoWidth, importedClip.videoHeight);
+  else if (importedImage) pickOpened(x, y, importedImage, importSize(importedImage).width, importSize(importedImage).height);
 });
 byId('v2Viewfinder').addEventListener('pointerdown', (event) => {
   if (!hideArmed) return;
@@ -7286,7 +7276,12 @@ const photoCanvas = reviewEl<HTMLCanvasElement>('v2ReviewCanvas');
 const photoOriginal = reviewEl<HTMLCanvasElement>('v2ReviewOriginal');
 const photoFit = reviewEl<HTMLButtonElement>('v2ReviewFit');
 if (photoFrame && photoCanvas && photoOriginal && photoFit) {
-  resetPhotoView = attachPhotoView(photoFrame, photoCanvas, photoOriginal, photoFit);
+  resetPhotoView = attachPhotoView(photoFrame, photoCanvas, photoOriginal, photoFit, (x, y) => {
+    const frame = held?.negative;
+    if (!frame) return;
+    const opened = frame instanceof HTMLImageElement;
+    pickOpened(x, y, frame, opened ? frame.naturalWidth : frame.width, opened ? frame.naturalHeight : frame.height);
+  });
 }
 /*
  * PRIMED BEFORE THE STATE MOVES, and that is not a nicety.

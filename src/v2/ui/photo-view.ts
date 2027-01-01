@@ -2,7 +2,9 @@ import { FIT, clampView, panBy, zoomAbout, toggleZoom, transformOf, type View } 
 
 /** Own gestures only inside the photo viewport. CSS transforms never alter export pixels. */
 export function attachPhotoView(frame: HTMLElement, canvas: HTMLCanvasElement,
-  original: HTMLCanvasElement, fit: HTMLButtonElement): () => void {
+  original: HTMLCanvasElement, fit: HTMLButtonElement,
+  /** Told where in the PICTURE a click landed, 0..1 each way, whatever the zoom. */
+  onPick?: (x: number, y: number) => void): () => void {
   let view: View = { ...FIT };
   let lastTouch = -Infinity;
   let tapStart: { x: number; y: number; time: number } | null = null;
@@ -73,6 +75,13 @@ export function attachPhotoView(frame: HTMLElement, canvas: HTMLCanvasElement,
   for (const name of ['gesturestart', 'gesturechange', 'gestureend']) {
     frame.addEventListener(name, event => event.preventDefault(), { passive: false });
   }
+  frame.addEventListener('click', event => {
+    if (!onPick) return;
+    const at = point(event), { fitted } = sizes();
+    const x = (at.x - view.x) / view.scale / fitted.width + 0.5;
+    const y = (at.y - view.y) / view.scale / fitted.height + 0.5;
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) onPick(x, y);
+  });
   fit.addEventListener('click', reset);
   new ResizeObserver(() => { pointers.clear(); paint(); }).observe(frame);
   new MutationObserver(paint).observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });

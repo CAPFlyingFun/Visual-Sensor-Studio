@@ -3902,12 +3902,20 @@ test('Hide Color darkens one color and lifts the rest, and a tap chooses it (ren
       assert.ok(Math.max(...green[0]) < 60 && Math.max(...green[1]) < 30, `both greens go dark, got ${green[0]} / ${green[1]}`);
       assert.ok(spread(green[2]) > 90 && spread(green[3]) > 160, `brown and red are lifted, got ${green[2]} / ${green[3]}`);
       assert.ok(Math.abs(green[4][0] - 140) < 4, `grey is left, got ${green[4]}`);
-      const tap = async (k) => {
+      // The picture is fitted inside the frame, and here zoomed to twice that as
+      // well, so the place tapped is worked out through both. Bands 1 to 3 show.
+      const box = await page.locator('.review-frame').boundingBox();
+      const fitted = 500 * Math.min(box.width / 500, box.height / 300);
+      const tap = async (k, zoom = 1) => {
         await page.click('#v2ReviewHide [data-hide="tap"]');
-        const box = await page.locator('#v2ReviewCanvas').boundingBox();
-        await page.mouse.click(box.x + box.width * (k * 100 + 50) / 500, box.y + box.height / 2);
+        await page.mouse.click(box.x + box.width / 2 + ((k + 0.5) / 5 - 0.5) * fitted * zoom, box.y + box.height / 2);
       };
-      await tap(3);
+      await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+      const zoom = Number(await page.locator('.review-frame').getAttribute('data-zoom'));
+      assert.ok(zoom > 1.5);
+      await page.click('#v2ReviewHide [data-hide="tap"]');
+      await page.mouse.click(box.x + box.width / 2 + 0.16 * fitted * zoom, box.y + box.height / 2);
+      await page.click('#v2ReviewFit');
       const red = await read();
       assert.equal(await page.locator('#v2ReviewHide [data-hide="colour"]').inputValue(), '#c83c32', 'the picture\u2019s colour, not the filtered one');
       assert.equal(await page.locator('#v2ReviewHide [data-hide="tap"]').getAttribute('aria-pressed'), 'false', 'one tap only');
